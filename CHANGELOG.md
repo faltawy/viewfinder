@@ -2,6 +2,14 @@
 
 Written by release-please from the Conventional Commits on `dev` (see [docs/RELEASING.md](docs/RELEASING.md)). Edit the release PR, not this file, to change a release's notes.
 
+## [0.2.0](https://github.com/faltawy/viewfinder/compare/v0.1.1...v0.2.0) (2026-12-25)
+
+
+### Added
+
+* add the phone's location to photos shot while connected ([bf2e777](https://github.com/faltawy/viewfinder/commit/bf2e777a21b4005366ca083b3e8a98d3238d5016))
+* keep saving when the app isn't on screen ([bf2e777](https://github.com/faltawy/viewfinder/commit/bf2e777a21b4005366ca083b3e8a98d3238d5016))
+
 ## [0.1.1](https://github.com/faltawy/viewfinder/compare/v0.1.0...v0.1.1) (2026-12-25)
 
 
