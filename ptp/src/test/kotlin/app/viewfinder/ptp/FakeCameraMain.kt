@@ -44,6 +44,17 @@ fun main() {
         // ./gradlew :ptp:runFakeCamera -Pkbps=300 slows transfers down to test progress and cancelling.
         bytesPerSecond = System.getProperty("fake.kbps")?.toLongOrNull()?.times(1000),
     ).start(port = 15740)
+    // -PshootEvery=20 takes a picture every 20 seconds, as if someone were using the camera itself.
+    System.getProperty("fake.shootEvery")?.toLongOrNull()?.let { seconds ->
+        kotlin.concurrent.thread(isDaemon = true) {
+            var h = 0x2000L
+            while (true) {
+                Thread.sleep(seconds * 1000)
+                h++
+                cam.addObject(landscape(h, "DSC_%04d.JPG".format(h - 0x1000), h.toInt(), LocalDateTime.now()))
+            }
+        }
+    }
     println("Fake D5600 with ${photos.size} files on 127.0.0.1:15740 (emulator: 10.0.2.2). Ctrl-C to stop.")
     Thread.currentThread().join()
 }

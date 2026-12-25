@@ -50,8 +50,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -474,32 +472,6 @@ private fun Choice(text: String, selected: Boolean, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Text(text, style = MaterialTheme.typography.labelLarge, color = ink)
-    }
-}
-
-@Composable
-private fun Toggle(title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Switch) { onChange(!checked) }
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(detail, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-        }
-        Spacer(Modifier.width(12.dp))
-        Switch(
-            checked, null,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Palette.OnAccent, checkedTrackColor = Palette.Accent,
-                uncheckedThumbColor = Palette.Muted, uncheckedTrackColor = Palette.Raised, uncheckedBorderColor = Palette.Hairline,
-            ),
-        )
     }
 }
 

@@ -97,6 +97,7 @@ class SettingsActions(
     val back: () -> Unit,
     val setProperty: (Int, PropValue) -> Unit,
     val syncClock: () -> Unit,
+    val setTagLocation: (Boolean) -> Unit,
     val formatCards: () -> Unit,
     val showLog: () -> Unit,
     val dismissMessage: () -> Unit,
@@ -256,6 +257,16 @@ private fun Fact(label: String, value: String) {
 
 @Composable
 private fun Actions(state: UiState, actions: SettingsActions) {
+    Section(null) {
+        Toggle(
+            "Add location to photos",
+            "JPEGs you shoot while connected get this phone's location when they're saved",
+            state.tagLocation,
+            Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            actions.setTagLocation,
+        )
+    }
+    Spacer(Modifier.height(12.dp))
     Section(null) {
         if (Capability.ClockSync in state.capabilities) {
             val clock = state.properties[StandardProps.DateTime]?.display

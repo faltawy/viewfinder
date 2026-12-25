@@ -50,6 +50,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -371,4 +376,32 @@ fun sizeLabel(bytes: Long): String = when {
     bytes >= 1_000_000 -> "%.1f MB".format(bytes / 1e6)
     bytes >= 1_000 -> "%d KB".format(bytes / 1_000)
     else -> "$bytes B"
+}
+
+/** A title, what it does, and a switch; the whole row is the target. */
+@Composable
+fun Toggle(title: String, detail: String, checked: Boolean, modifier: Modifier = Modifier, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Switch) { onChange(!checked) }
+            .then(modifier)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked, null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Palette.OnAccent, checkedTrackColor = Palette.Accent,
+                uncheckedThumbColor = Palette.Muted, uncheckedTrackColor = Palette.Raised, uncheckedBorderColor = Palette.Hairline,
+            ),
+        )
+    }
 }

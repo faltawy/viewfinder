@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.Manifest
 import android.app.Application
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.graphics.BitmapFactory
@@ -51,7 +52,10 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -123,7 +127,12 @@ data class UiState(
     /** Handle → fraction done, for files being saved. */
     val saving: Map<Long, Float> = emptyMap(),
     val queued: Set<Long> = emptySet(),
+    /** Files saved and failed since the save queue was last empty. */
+    val batchDone: Int = 0,
+    val batchFailed: Int = 0,
     val autoSave: Boolean = false,
+    /** New shots get the phone's location. */
+    val tagLocation: Boolean = false,
     val battery: Int? = null,
     val shotsLeft: Long? = null,
     val freeBytes: Long? = null,
@@ -182,6 +191,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private val settings = Settings(app)
     private val network = CameraNetwork(app)
     private val scanner = WifiScanner(app)
+    private val tracker = PlaceTracker(app)
+    private val places = NotedPlaces(app)
 
     private val _state = MutableStateFlow(
         UiState(
@@ -189,6 +200,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             wifiPassword = settings.wifiPassword,
             cameraAddress = settings.cameraAddress,
             autoSave = settings.autoSave,
+            tagLocation = settings.tagLocation && hasPreciseLocation(app),
             lastCamera = settings.lastCamera,
             shareOptions = settings.shareOptions,
             wifiOn = scanner.isOn,
@@ -234,6 +246,28 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         // so the form never flashes up first. Once per launch: Cancel leaves the form up.
         reconnect()
         viewModelScope.launch { scanner.on.collect(::onWifiSwitched) }
+        viewModelScope.launch { keepWorking() }
+        viewModelScope.launch { Background.stops.collect { if (_state.value.busyCount > 0) cancelSaves() else disconnect() } }
+        viewModelScope.launch {
+            _state.map { it.tagLocation && it.connection is Connection.Connected }.distinctUntilChanged().collect { on ->
+                if (!on) tracker.stop()
+                else if (!tracker.start(getApplication())) notify("Turn on Location on this phone to add it to photos")
+            }
+        }
+    }
+
+    /** Keeps the app alive while there's work, and says so if the camera goes away while nobody is looking. */
+    private suspend fun keepWorking() {
+        var before: Work? = null
+        _state.map { it.work }.distinctUntilChanged().collect { now ->
+            Background.update(getApplication(), now)
+            val lost = _state.value.connection as? Connection.Failed
+            if (now == null && before?.watching == true && lost != null) {
+                val title = if (before?.autoSave == true) "New shots are no longer being saved" else "New shots no longer get a location"
+                Background.report(getApplication(), title, lost.message)
+            }
+            before = now
+        }
     }
 
     // region Connection
@@ -454,6 +488,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun onObjectAdded(cam: Camera, handle: Long) {
         if (_state.value.photos.any { it.handle == handle }) return
         val item = runCatching { cam.objectInfo(handle) }.getOrNull()?.let { toItem(cam, it) } ?: return
+        if (_state.value.tagLocation) tracker.current?.let { places.note(savedKey(cam, item.name, item.size, item.captured), it) }
         _state.update { it.copy(photos = listOf(item) + it.photos, live = it.live.copy(shots = it.live.shots + 1)) }
         refreshStatus()
         if (_state.value.autoSave) enqueue(listOf(item.handle))
@@ -546,6 +581,16 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(autoSave = on, message = if (on) "New shots will be saved automatically" else null) }
     }
 
+    /** Turning it on needs precise location already granted. */
+    fun setTagLocation(on: Boolean) {
+        val allowed = on && hasPreciseLocation(getApplication())
+        settings.tagLocation = allowed
+        if (!allowed) places.clear()
+        _state.update {
+            it.copy(tagLocation = allowed, message = if (on && !allowed) "Allow precise location to add it to photos" else it.message)
+        }
+    }
+
     fun toggleSelection(handle: Long) = _state.update {
         it.copy(selection = if (handle in it.selection) it.selection - handle else it.selection + handle)
     }
@@ -613,7 +658,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val s = _state.value
         val fresh = handles.distinct().filter { it !in s.queued && it !in s.saving }
         if (fresh.isEmpty()) return
-        _state.update { it.copy(queued = it.queued + fresh) }
+        // An idle queue starts a new batch.
+        _state.update { if (it.busyCount == 0) it.copy(queued = fresh.toSet(), batchDone = 0, batchFailed = 0) else it.copy(queued = it.queued + fresh) }
         fresh.forEach { saveQueue.trySend(it) }
     }
 
@@ -623,12 +669,13 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val item = _state.value.photos.firstOrNull { it.handle == handle }
         if (cam == null || item == null) {
             _state.update { it.copy(queued = it.queued - handle) }
+            finishOne(saved = false)
             return
         }
         _state.update { it.copy(queued = it.queued - handle, saving = it.saving + (handle to 0f)) }
         try {
             var lastShown = 0f
-            val uri = MediaSaver.save(getApplication(), item.name) { out ->
+            val uri = MediaSaver.save(getApplication(), item.name, finish = { addLocation(it, cam, item) }) { out ->
                 cam.download(handle, item.size, out) { done, total ->
                     val f = if (total > 0) done.toFloat() / total else 0f
                     if (f - lastShown >= 0.01f || f >= 1f) {
@@ -647,12 +694,39 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                     message = if (last) "Saved to ${MediaSaver.folderFor(MediaSaver.mimeFor(item.name))}" else s.message,
                 )
             }
+            finishOne(saved = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             ptpLog.log("✕ saving ${item.name}: ${e.message}")
             _state.update { it.copy(saving = it.saving - handle, message = "Couldn't save ${item.name}: ${e.message}") }
+            finishOne(saved = false)
         }
+    }
+
+    /** Counts a file towards its batch; the last one ends the batch and reports it to someone who left the app. */
+    private fun finishOne(saved: Boolean) {
+        val s = _state.updateAndGet { if (saved) it.copy(batchDone = it.batchDone + 1) else it.copy(batchFailed = it.batchFailed + 1) }
+        if (s.busyCount > 0) return
+        _state.update { it.copy(batchDone = 0, batchFailed = 0) }
+        // Auto-saved shots arrive one by one; only trouble is worth a notification.
+        if (s.batchFailed > 0 || !s.autoSave) Background.report(getApplication(), batchResult(s.batchDone, s.batchFailed))
+    }
+
+    /** Drops the files still waiting; the one being transferred finishes. */
+    private fun cancelSaves() {
+        wantedSaves -= _state.value.queued
+        _state.update { it.copy(queued = emptySet()) }
+    }
+
+    /** Tags a JPEG with where it was taken. The photo matters more than its tag, so trouble here never fails the save. */
+    private suspend fun addLocation(uri: Uri, cam: Camera, item: PhotoItem) {
+        if (!_state.value.tagLocation || MediaSaver.mimeFor(item.name) != "image/jpeg") return
+        val key = savedKey(cam, item.name, item.size, item.captured)
+        val place = placeFor(item.captured, LocalDateTime.now(), places[key], tracker.current) ?: return
+        withContext(Dispatchers.IO) { runCatching { tagJpeg(getApplication(), uri, place) } }
+            .onSuccess { places.forget(key) }
+            .onFailure { ptpLog.log("couldn't add location to ${item.name}: ${it.message}") }
     }
 
     // endregion
@@ -971,6 +1045,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         teardown()
+        tracker.stop()
+        Background.update(getApplication(), null)
     }
 
     private companion object {
@@ -980,6 +1056,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val timeFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
         val dayFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy")
         val captureFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm")
+
+        fun hasPreciseLocation(context: Context): Boolean =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
         fun files(n: Int) = if (n == 1) "1 file" else "$n files"
 

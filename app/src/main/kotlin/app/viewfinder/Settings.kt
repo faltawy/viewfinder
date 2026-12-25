@@ -45,6 +45,16 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("auto_save", false)
         set(v) = prefs.edit().putBoolean("auto_save", v).apply()
 
+    /** Adds the phone's location to photos taken while connected. Off until asked for. */
+    var tagLocation: Boolean
+        get() = prefs.getBoolean("tag_location", false)
+        set(v) = prefs.edit().putBoolean("tag_location", v).apply()
+
+    /** Whether the notification permission has been asked for; once is enough. */
+    var askedNotifications: Boolean
+        get() = prefs.getBoolean("asked_notifications", false)
+        set(v) = prefs.edit().putBoolean("asked_notifications", v).apply()
+
     /** The share panel's choices, kept as the defaults for the next one-tap share. */
     var shareOptions: ShareOptions
         get() {

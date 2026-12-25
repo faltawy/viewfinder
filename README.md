@@ -18,7 +18,8 @@ I wrote it for my own camera and phone (a D5600 and a Galaxy A35), and it isn't 
 | | |
 |---|---|
 | **Connect** | Joins the camera's Wi-Fi from the app and reconnects to the last camera on launch. A Quick Settings tile opens the remote. |
-| **Gallery** | Lists the photos on the card. Saves JPEG and NEF (RAW) at full size. |
+| **Gallery** | Lists the photos on the card. Saves JPEG and NEF (RAW) at full size, and keeps saving when you leave the app or the screen goes off. |
+| **Location** | Off by default. Adds the phone's location to JPEGs you shoot while connected, as they're saved. |
 | **Share** | Original files, JPEG/HEIF/WebP copies with size, crop and an optional photo card, a ZIP, or a contact-sheet PDF. Location can be removed first. |
 | **Remote** | Live view, shooting with or without autofocus, touch and manual focus, bulb, movies, exposure settings. |
 | **Inspector** | Every property the camera reports, with readable names and values. |
@@ -49,7 +50,7 @@ You need the Android SDK and JDK 17 or newer.
 ./gradlew :ptp:runFakeCamera         # a fake D5600 on port 15740
 ```
 
-The emulator reaches it at `10.0.2.2`. Add `-Pkbps=150` to slow transfers down when testing progress and cancelling.
+The emulator reaches it at `10.0.2.2`. Add `-Pkbps=150` to slow transfers down when testing progress and cancelling, and `-PshootEvery=20` to have it take a picture every 20 seconds.
 
 [AGENTS.md](AGENTS.md) covers the architecture, the quirks found on the real D5600, and the design and testing rules.
 

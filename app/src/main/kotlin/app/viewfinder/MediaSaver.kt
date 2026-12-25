@@ -32,7 +32,8 @@ object MediaSaver {
         else -> "Download/$FOLDER"
     }
 
-    suspend fun save(context: Context, filename: String, write: suspend (OutputStream) -> Unit): Uri {
+    /** [finish] can still change the written file before other apps see it. */
+    suspend fun save(context: Context, filename: String, finish: suspend (Uri) -> Unit = {}, write: suspend (OutputStream) -> Unit): Uri {
         val resolver = context.contentResolver
         val mime = mimeFor(filename)
         val collection = when {
@@ -50,6 +51,7 @@ object MediaSaver {
         try {
             val out = resolver.openOutputStream(uri) ?: throw IOException("Couldn't open $filename for writing")
             out.buffered(256 * 1024).use { write(it) }
+            finish(uri)
             resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
             return uri
         } catch (e: Throwable) {

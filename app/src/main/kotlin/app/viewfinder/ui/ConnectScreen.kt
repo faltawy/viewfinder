@@ -389,7 +389,7 @@ private fun Nearby(state: UiState, onScan: () -> Unit, onPick: (String) -> Unit)
             )
             NearbyView.Permission -> Column {
                 Text(
-                    "Android only lets apps list Wi-Fi networks with location access. Viewfinder uses it for the list and never reads where you are.",
+                    "Android only lets apps list Wi-Fi networks with location access. Viewfinder uses it for the list, and only reads where you are if you turn on location for your photos.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.TextSecondary,
                 )

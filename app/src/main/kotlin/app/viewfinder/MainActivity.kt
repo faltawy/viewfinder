@@ -1,12 +1,15 @@
 package app.viewfinder
 
+import android.Manifest
 import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -60,6 +63,16 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (savedInstanceState == null) launchAction.value = intent?.action
         setContent { ViewfinderTheme { App(launchAction) } }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Background.shown(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        Background.hidden()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -120,6 +133,23 @@ private fun App(launchAction: MutableStateFlow<String?>, vm: CameraViewModel = v
                 vm.notify("That app can't take this share any more")
             }
         }
+    }
+
+    // The first work that outlives the screen asks to show its notification. Saving goes on whatever the answer.
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val hasWork = state.work != null
+    LaunchedEffect(hasWork) {
+        val prefs = Settings(context)
+        if (hasWork && !prefs.askedNotifications) {
+            prefs.askedNotifications = true
+            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    // Location tags need precise location, asked for when they're switched on.
+    val locate = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { vm.setTagLocation(true) }
+    val setTagLocation = { on: Boolean ->
+        if (on) locate.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) else vm.setTagLocation(false)
     }
 
     fun go(to: Screen) {
@@ -245,6 +275,7 @@ private fun App(launchAction: MutableStateFlow<String?>, vm: CameraViewModel = v
                                 back = { screen = Screen.Main },
                                 setProperty = vm::setProperty,
                                 syncClock = vm::syncClock,
+                                setTagLocation = setTagLocation,
                                 formatCards = vm::formatCards,
                                 showLog = { go(Screen.Log) },
                                 dismissMessage = vm::dismissMessage,
