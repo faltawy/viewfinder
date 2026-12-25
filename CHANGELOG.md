@@ -2,6 +2,14 @@
 
 Written by release-please from the Conventional Commits on `dev` (see [docs/RELEASING.md](docs/RELEASING.md)). Edit the release PR, not this file, to change a release's notes.
 
+## [0.1.1](https://github.com/faltawy/viewfinder/compare/v0.1.0...v0.1.1) (2026-12-25)
+
+
+### Fixed
+
+* keep Save on one line when selecting photos ([da6132b](https://github.com/faltawy/viewfinder/commit/da6132b70643b5568e086b192be777b673cd2464))
+* notice when the phone's Wi-Fi is off ([3130ced](https://github.com/faltawy/viewfinder/commit/3130cedc4ffd9ca4e9e502944e01530b8f0dbdd2))
+
 ## [0.1.0](https://github.com/faltawy/viewfinder/releases/tag/v0.1.0) (2026-11-21)
 
 First release.
