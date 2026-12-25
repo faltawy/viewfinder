@@ -666,14 +666,27 @@ private fun BottomBar(state: UiState, haze: HazeState, actions: GalleryActions, 
                 }
                 BarMode.Selecting -> {
                     RoundIconButton(Icons.Rounded.Close, "Cancel selection", actions.clearSelection, modifier = Modifier.padding(end = 2.dp))
-                    Text("${shown.selection.size} selected", style = MaterialTheme.typography.titleSmall.tabular(), modifier = Modifier.padding(horizontal = 10.dp))
+                    // Only the number: next to four buttons, "12 selected" squeezed Save onto two lines on a 384dp phone.
+                    val count = shown.selection.size
+                    Text(
+                        "$count",
+                        style = MaterialTheme.typography.titleSmall.tabular(),
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 8.dp).semantics { contentDescription = "$count selected" },
+                    )
                     if (Capability.Delete in shown.capabilities) {
                         RoundIconButton(Icons.Rounded.DeleteOutline, "Delete from card", { confirmDelete = true }, tint = Palette.Danger)
                         Spacer(Modifier.width(6.dp))
                     }
                     ShareButton(selected, state, selectionShare)
                     Spacer(Modifier.width(6.dp))
-                    AccentButton("Save", actions.saveSelection, icon = Icons.Rounded.Download, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp))
+                    AccentButton(
+                        "Save",
+                        actions.saveSelection,
+                        // With very large text the word needs the icon's room.
+                        icon = Icons.Rounded.Download.takeIf { LocalDensity.current.fontScale < 1.5f },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    )
                 }
                 BarMode.Saving -> {
                     val files = rememberLast(busy.takeIf { it > 0 }) ?: busy
@@ -699,7 +712,8 @@ private fun BottomBar(state: UiState, haze: HazeState, actions: GalleryActions, 
                         color = Palette.TextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 14.dp, end = 12.dp),
+                        // Gives way to the button, never the other way round.
+                        modifier = Modifier.weight(1f, fill = false).padding(start = 14.dp, end = 12.dp),
                     )
                     AccentButton("Save all", actions.saveAllUnsaved, icon = Icons.Rounded.Download, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp))
                 }

@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeState
@@ -167,7 +168,7 @@ fun AccentButton(
             Icon(icon, null, tint = if (enabled) Palette.OnAccent else Palette.Muted, modifier = Modifier.size(Dimens.IconSm))
             Spacer(Modifier.size(8.dp))
         }
-        Text(text, style = MaterialTheme.typography.labelLarge, color = if (enabled) Palette.OnAccent else Palette.Muted)
+        Text(text, style = MaterialTheme.typography.labelLarge, color = if (enabled) Palette.OnAccent else Palette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -189,7 +190,7 @@ fun QuietButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
             Icon(icon, null, tint = color, modifier = Modifier.size(Dimens.IconSm))
             Spacer(Modifier.size(8.dp))
         }
-        Text(text, style = MaterialTheme.typography.labelLarge, color = color)
+        Text(text, style = MaterialTheme.typography.labelLarge, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
