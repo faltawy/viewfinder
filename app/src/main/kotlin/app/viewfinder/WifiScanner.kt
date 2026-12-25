@@ -8,6 +8,11 @@ import android.net.wifi.ScanResult
 import android.net.wifi.WifiManager
 import androidx.core.content.ContextCompat
 import kotlin.coroutines.resume
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -28,11 +33,37 @@ data class NearbyWifi(
 }
 
 /**
+ * Whether connecting depends on the phone's Wi-Fi. Only a typed address with no network name can be
+ * reached another way (USB, Ethernet), so that is the one case Wi-Fi being off doesn't rule out.
+ */
+fun needsWifi(wifiName: String, cameraAddress: String): Boolean = wifiName.isNotBlank() || cameraAddress.isBlank()
+
+/**
  * Lists nearby Wi-Fi networks so the user can pick the camera's instead of typing its name.
  * Needs NEARBY_WIFI_DEVICES (Android 13+) or location permission (Android 10–12).
  */
 class WifiScanner(private val context: Context) {
     private val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
+
+    /** Whether the phone's Wi-Fi is switched on right now, joined to a network or not. */
+    val isOn: Boolean get() = wifi.isWifiEnabled
+
+    /** [isOn], followed live as the switch is flipped. */
+    val on: Flow<Boolean> = callbackFlow {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                trySend(isOn)
+            }
+        }
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        trySend(isOn)
+        awaitClose { context.unregisterReceiver(receiver) }
+    }.conflate().distinctUntilChanged()
 
     /**
      * Asks for a fresh scan and returns the results, cameras first, then by signal.

@@ -130,6 +130,8 @@ data class UiState(
     val properties: Map<Int, CameraProperty> = emptyMap(),
     val loadingProperties: Boolean = false,
     val live: LiveState = LiveState(),
+    /** The phone's Wi-Fi switch. */
+    val wifiOn: Boolean = true,
     val nearby: List<NearbyWifi> = emptyList(),
     val scanning: Boolean = false,
     /** False until the first Wi-Fi scan finishes, so the list shows placeholders rather than "nothing found". */
@@ -170,6 +172,8 @@ data class UiState(
         paired.firstOrNull { it.handle == handle || it.raw?.handle == handle } ?: photos.firstOrNull { it.handle == handle }
 
     val unsavedCount: Int get() = visiblePhotos.count { !it.allSaved }
+    /** Connecting can't work until the phone's Wi-Fi is switched on. */
+    val wifiNeeded: Boolean get() = !wifiOn && needsWifi(wifiName, cameraAddress)
     val busyCount: Int get() = saving.size + queued.size
 }
 
@@ -187,6 +191,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             autoSave = settings.autoSave,
             lastCamera = settings.lastCamera,
             shareOptions = settings.shareOptions,
+            wifiOn = scanner.isOn,
         ),
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -203,6 +208,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private var camera: Camera? = null
     private val sessionJobs = mutableListOf<Job>()
     private var liveJob: Job? = null
+    /** A reconnect held back because Wi-Fi was off; it goes ahead once Wi-Fi is on. */
+    private var reconnectWhenOn = false
     private val saveQueue = Channel<Long>(Channel.UNLIMITED)
     /** Files the user asked to save (Save buttons, auto-save), as opposed to fetched only for a share. */
     private val wantedSaves = mutableSetOf<Long>()
@@ -226,9 +233,25 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         // Opening the app reconnects to the last camera by itself, before the first frame is drawn,
         // so the form never flashes up first. Once per launch: Cancel leaves the form up.
         reconnect()
+        viewModelScope.launch { scanner.on.collect(::onWifiSwitched) }
     }
 
     // region Connection
+
+    private fun onWifiSwitched(on: Boolean) {
+        val before = _state.value
+        if (on == before.wifiOn) return
+        // The list is stale either way: gone with Wi-Fi off, waiting for a new scan with it back on.
+        _state.update { it.copy(wifiOn = on, nearby = emptyList(), scanned = false) }
+        if (on) {
+            if (before.connection == Connection.Failed(WIFI_OFF)) _state.update { it.copy(connection = Connection.Idle) }
+            if (reconnectWhenOn) reconnect()
+        } else if (_state.value.wifiNeeded && before.connection !is Connection.Idle) {
+            ptpLog.log("✕ Wi-Fi was turned off")
+            teardown()
+            _state.update { it.copy(connection = Connection.Failed(WIFI_OFF), live = LiveState()) }
+        }
+    }
 
     fun updateWifi(name: String, password: String, address: String) {
         // Picking another network brings back the password used for it last time.
@@ -238,7 +261,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Lists nearby Wi-Fi networks, cameras first. Needs the nearby-devices permission already granted. */
     fun scanWifi() {
-        if (_state.value.scanning) return
+        if (_state.value.scanning || !_state.value.wifiOn) return
         viewModelScope.launch {
             _state.update { it.copy(scanning = true) }
             val found = runCatching { scanner.scan() }.getOrDefault(emptyList())
@@ -254,7 +277,10 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val s = _state.value
         if (s.lastCamera == null || s.connection !is Connection.Idle) return
         if (s.wifiName.isNotBlank() && !canJoinWifi()) return
-        connect()
+        val justSwitchedOn = reconnectWhenOn
+        reconnectWhenOn = s.wifiNeeded
+        if (s.wifiNeeded) return
+        connect(justSwitchedOn)
     }
 
     private fun canJoinWifi(): Boolean {
@@ -262,9 +288,16 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         return ContextCompat.checkSelfPermission(getApplication(), permission) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun connect() {
+    fun connect() = connect(justSwitchedOn = false)
+
+    private fun connect(justSwitchedOn: Boolean) {
         val s = _state.value
         if (s.connection is Connection.Connecting || s.connection is Connection.Connected) return
+        reconnectWhenOn = false
+        if (s.wifiNeeded) {
+            _state.update { it.copy(connection = Connection.Failed(WIFI_OFF)) }
+            return
+        }
         settings.wifiName = s.wifiName
         settings.wifiPassword = s.wifiPassword
         if (s.wifiName.isNotBlank()) settings.rememberPassword(s.wifiName, s.wifiPassword)
@@ -273,7 +306,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             var host: String? = null
             try {
                 step(Stage.Network, if (s.wifiName.isBlank()) "Looking for the camera's Wi-Fi" else "Joining ${s.wifiName}")
-                val wifi = network.acquire(s.wifiName, s.wifiPassword)
+                val wifi = network.acquire(s.wifiName, s.wifiPassword, justSwitchedOn)
                 if (wifi == null) {
                     if (s.wifiName.isNotBlank()) throw IllegalStateException("Couldn't join ${s.wifiName}. Check the name and password shown on the camera.")
                     ptpLog.log("no Wi-Fi network found; trying the default network")
@@ -318,6 +351,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     /** Plain words for the person holding the camera; the exact error stays in the connection log. */
     private fun failureMessage(e: Exception, host: String?): String {
         val where = host?.let { " at $it" }.orEmpty()
+        // Also covers a typed address, which is tried even with Wi-Fi off, and sockets failing just before the switch is announced.
+        if (!scanner.isOn) return WIFI_OFF
         return when (e) {
             is ConnectException, is NoRouteToHostException ->
                 "The camera didn't answer$where. Check that its Wi-Fi connection is on and the phone is on the camera's network."
@@ -359,7 +394,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 teardown()
                 _state.update {
                     it.copy(
-                        connection = Connection.Failed("The camera disconnected. It may have turned off its Wi-Fi to save power."),
+                        connection = Connection.Failed(
+                            if (!scanner.isOn) WIFI_OFF else "The camera disconnected. It may have turned off its Wi-Fi to save power.",
+                        ),
                         live = LiveState(),
                     )
                 }
@@ -937,6 +974,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private companion object {
+        const val WIFI_OFF = "Your phone's Wi-Fi is off. Turn it on to reach the camera."
         const val DEFAULT_CAMERA_ADDRESS = "192.168.1.1"
         const val LOG_LINES = 800
         val timeFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")

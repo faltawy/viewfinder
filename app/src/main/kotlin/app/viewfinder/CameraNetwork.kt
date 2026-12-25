@@ -23,8 +23,9 @@ class CameraNetwork(context: Context) {
     /**
      * With [ssid], asks Android to join that network (the system shows a confirmation sheet).
      * Without it, takes whichever Wi-Fi the phone is on. Returns null when there is none.
+     * With [justSwitchedOn], allows for the time Android takes to rejoin a network by itself.
      */
-    suspend fun acquire(ssid: String, passphrase: String): Network? {
+    suspend fun acquire(ssid: String, passphrase: String, justSwitchedOn: Boolean = false): Network? {
         release()
         val byName = ssid.isNotBlank()
         val request = NetworkRequest.Builder()
@@ -41,7 +42,7 @@ class CameraNetwork(context: Context) {
                 }
             }
             .build()
-        val network = withTimeoutOrNull(if (byName) 90_000L else 4_000L) {
+        val network = withTimeoutOrNull(if (byName) 90_000L else if (justSwitchedOn) 20_000L else 4_000L) {
             suspendCancellableCoroutine { cont ->
                 val cb = object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {

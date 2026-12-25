@@ -1,8 +1,10 @@
 package app.viewfinder.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -287,7 +289,13 @@ private fun Form(
             )
         }
         Spacer(Modifier.height(8.dp))
-        AccentButton(if (failed != null) "Try again" else "Connect to camera", connect, Modifier.fillMaxWidth())
+        if (state.wifiNeeded) {
+            // Apps can't switch Wi-Fi on themselves; Android's own panel does it without leaving the app.
+            val context = LocalContext.current
+            AccentButton("Turn on Wi-Fi", { context.startActivity(Intent(Settings.Panel.ACTION_WIFI)) }, Modifier.fillMaxWidth())
+        } else {
+            AccentButton(if (failed != null) "Try again" else "Connect to camera", connect, Modifier.fillMaxWidth())
+        }
     }
 }
 
@@ -325,7 +333,7 @@ private fun fieldColors() = OutlinedTextFieldDefaults.colors(
 private fun scanPermissions(): Array<String> =
     arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
 
-private enum class NearbyView { Permission, Loading, Empty, List }
+private enum class NearbyView { WifiOff, Permission, Loading, Empty, List }
 
 /**
  * Nearby Wi-Fi networks, cameras first. Tapping one fills in the name, so only the password is typed,
@@ -341,7 +349,9 @@ private fun Nearby(state: UiState, onScan: () -> Unit, onPick: (String) -> Unit)
         allowed = granted()
         if (allowed) onScan()
     }
-    LaunchedEffect(Unit) { if (allowed) onScan() else ask.launch(scanPermissions()) }
+    LaunchedEffect(Unit) { if (!allowed) ask.launch(scanPermissions()) }
+    // On arrival, and again whenever Wi-Fi comes back on.
+    LaunchedEffect(state.wifiOn) { if (allowed && state.wifiOn) onScan() }
 
     // The header keeps one height whether it shows the spinner or the refresh button.
     Row(Modifier.height(Dimens.Touch), verticalAlignment = Alignment.CenterVertically) {
@@ -350,7 +360,7 @@ private fun Nearby(state: UiState, onScan: () -> Unit, onPick: (String) -> Unit)
             AnimatedContent(state.scanning, transitionSpec = { motion.morph() }, label = "scan-button") { scanning ->
                 when {
                     scanning -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Palette.Accent, trackColor = Palette.AccentSoft)
-                    allowed -> {
+                    allowed && state.wifiOn -> {
                         val interaction = remember { MutableInteractionSource() }
                         IconButton(onClick = onScan, Modifier.pressScale(interaction), interactionSource = interaction) {
                             Icon(Icons.Rounded.Refresh, "Scan again", tint = Palette.TextSecondary)
@@ -363,6 +373,7 @@ private fun Nearby(state: UiState, onScan: () -> Unit, onPick: (String) -> Unit)
     }
 
     val view = when {
+        !state.wifiOn -> NearbyView.WifiOff
         !allowed -> NearbyView.Permission
         state.nearby.isEmpty() && (state.scanning || !state.scanned) -> NearbyView.Loading
         state.nearby.isEmpty() -> NearbyView.Empty
@@ -370,6 +381,12 @@ private fun Nearby(state: UiState, onScan: () -> Unit, onPick: (String) -> Unit)
     }
     AnimatedContent(view, transitionSpec = { motion.swap() }, label = "nearby") { shown ->
         when (shown) {
+            NearbyView.WifiOff -> Text(
+                "Your phone's Wi-Fi is off. Turn it on to see the camera's network.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Palette.TextSecondary,
+                modifier = Modifier.padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            )
             NearbyView.Permission -> Column {
                 Text(
                     "Android only lets apps list Wi-Fi networks with location access. Viewfinder uses it for the list and never reads where you are.",
