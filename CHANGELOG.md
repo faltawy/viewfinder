@@ -2,6 +2,13 @@
 
 Written by release-please from the Conventional Commits on `dev` (see [docs/RELEASING.md](docs/RELEASING.md)). Edit the release PR, not this file, to change a release's notes.
 
+## [0.4.0](https://github.com/faltawy/viewfinder/compare/v0.3.0...v0.4.0) (2026-12-26)
+
+
+### Added
+
+* compare background blur by taking the same picture at two apertures ([e23747e](https://github.com/faltawy/viewfinder/commit/e23747e7736680c03bc4c2956193593f3b7aaa4c))
+
 ## [0.3.0](https://github.com/faltawy/viewfinder/compare/v0.2.1...v0.3.0) (2026-12-26)
 
 
