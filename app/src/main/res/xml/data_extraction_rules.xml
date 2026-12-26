@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Where photos were taken (NotedPlaces) stays on this phone. -->
+<!-- Where photos were taken (NotedPlaces) and unfinished saves (PendingSaves) stay on this phone. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="places.xml" />
+        <exclude domain="sharedpref" path="pending.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="places.xml" />
+        <exclude domain="sharedpref" path="pending.xml" />
     </device-transfer>
 </data-extraction-rules>

@@ -127,6 +127,8 @@ class GalleryActions(
     val saveSelection: () -> Unit,
     val deleteSelection: () -> Unit,
     val saveAllUnsaved: () -> Unit,
+    val resumeSaves: () -> Unit,
+    val dismissUnfinished: () -> Unit,
     /** One tap on Share in the selection bar: the selection with the saved options, then the selection clears. */
     val shareSelection: () -> Unit,
     val share: ShareActions,
@@ -232,7 +234,13 @@ private fun Header(state: UiState, haze: HazeState, actions: GalleryActions, mod
                         Spacer(Modifier.width(6.dp))
                     }
                     if (Capability.Settings in state.capabilities) {
-                        RoundIconButton(Icons.Rounded.Tune, "Camera settings", actions.openSettings)
+                        val changed = state.leftovers.isNotEmpty()
+                        Box {
+                            RoundIconButton(Icons.Rounded.Tune, if (changed) "Camera settings, some aren't as usual" else "Camera settings", actions.openSettings)
+                            androidx.compose.animation.AnimatedVisibility(changed, Modifier.align(Alignment.TopEnd), enter = Motion.current.appear, exit = Motion.current.disappear) {
+                                Box(Modifier.padding(4.dp).size(10.dp).background(Palette.Accent, CircleShape))
+                            }
+                        }
                         Spacer(Modifier.width(6.dp))
                     }
                     Box {
@@ -621,11 +629,11 @@ private fun Skeleton(top: androidx.compose.ui.unit.Dp) {
     }
 }
 
-private enum class BarMode { Sharing, Selecting, Saving, Unsaved }
+private enum class BarMode { Sharing, Selecting, Saving, Unfinished, Unsaved }
 
 @Composable
 private fun BottomBar(state: UiState, haze: HazeState, actions: GalleryActions, modifier: Modifier) {
-    val show = state.selection.isNotEmpty() || state.busyCount > 0 || (state.unsavedCount > 0 && state.listing == null)
+    val show = state.selection.isNotEmpty() || state.busyCount > 0 || state.unfinishedCount > 0 || (state.unsavedCount > 0 && state.listing == null)
     // While the bar sinks away it keeps drawing the state that showed it, not the emptied one that hid it:
     // otherwise it would fall through to "Save all" or read "0 selected" on its way out.
     val shown = rememberLast(state.takeIf { show }) ?: state
@@ -637,6 +645,7 @@ private fun BottomBar(state: UiState, haze: HazeState, actions: GalleryActions, 
         shown.selection.isNotEmpty() && shown.sharing != null -> BarMode.Sharing
         shown.selection.isNotEmpty() -> BarMode.Selecting
         busy > 0 -> BarMode.Saving
+        shown.unfinishedCount > 0 -> BarMode.Unfinished
         else -> BarMode.Unsaved
     }
 
@@ -703,6 +712,18 @@ private fun BottomBar(state: UiState, haze: HazeState, actions: GalleryActions, 
                         style = MaterialTheme.typography.titleSmall.tabular(),
                         modifier = Modifier.padding(start = 12.dp, end = 18.dp, top = 12.dp, bottom = 12.dp),
                     )
+                }
+                BarMode.Unfinished -> {
+                    val count = rememberLast(shown.unfinishedCount.takeIf { it > 0 }) ?: shown.unfinishedCount
+                    RoundIconButton(Icons.Rounded.Close, "Don't save the rest", actions.dismissUnfinished)
+                    Text(
+                        if (count == 1) "1 photo left to save" else "$count photos left to save",
+                        style = MaterialTheme.typography.bodyMedium.tabular(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false).padding(start = 8.dp, end = 12.dp),
+                    )
+                    AccentButton("Continue", actions.resumeSaves, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp))
                 }
                 BarMode.Unsaved -> {
                     val count = rememberLast(shown.unsavedCount.takeIf { it > 0 }) ?: shown.unsavedCount

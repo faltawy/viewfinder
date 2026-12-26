@@ -20,7 +20,8 @@ import kotlin.random.Random
 fun main() {
     val photos = mutableListOf<FakeObject>()
     var handle = 0x1000L
-    val now = LocalDateTime.now()
+    // Whole minutes, so a restarted fake has the same photos and a cut-short save can be continued.
+    val now = LocalDateTime.now().withSecond(0).withNano(0)
     // Three outings: today, yesterday and a week ago, a dozen frames each, some shot RAW+JPEG.
     listOf(0L, 1L, 7L).forEach { daysAgo ->
         repeat(12) { i ->

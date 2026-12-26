@@ -1,6 +1,7 @@
 package app.viewfinder.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -82,6 +83,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.ui.text.input.KeyboardType
 import app.viewfinder.ptp.PropForm
 import kotlin.math.roundToLong
+import app.viewfinder.Leftover
 import app.viewfinder.UiState
 import app.viewfinder.ptp.PropValue
 import app.viewfinder.ptp.camera.CameraProperty
@@ -97,6 +99,8 @@ class SettingsActions(
     val back: () -> Unit,
     val setProperty: (Int, PropValue) -> Unit,
     val syncClock: () -> Unit,
+    val restoreSettings: () -> Unit,
+    val keepSettings: () -> Unit,
     val setTagLocation: (Boolean) -> Unit,
     val formatCards: () -> Unit,
     val showLog: () -> Unit,
@@ -130,7 +134,12 @@ fun SettingsScreen(state: UiState, diagnostics: Diagnostics?, actions: SettingsA
             contentPadding = PaddingValues(top = headerHeight + 12.dp, bottom = 48.dp, start = 16.dp, end = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item { InfoCard(state) }
+            item {
+                Column {
+                    InfoCard(state)
+                    LeftoverCard(state.leftovers, actions)
+                }
+            }
             item { Actions(state, actions) }
             if (state.properties.isNotEmpty()) {
                 item {
@@ -252,6 +261,38 @@ private fun Fact(label: String, value: String) {
     Column(Modifier.semantics(mergeDescendants = true) {}) {
         Text(value, style = MaterialTheme.typography.titleMedium.tabular())
         Text(label, style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
+    }
+}
+
+/** Settings that aren't as usual, and one tap to put them back. */
+@Composable
+private fun LeftoverCard(leftovers: List<Leftover>, actions: SettingsActions) {
+    val motion = Motion.current
+    // Closing, the card keeps its rows.
+    val shown = rememberLast(leftovers.takeIf { it.isNotEmpty() }).orEmpty()
+    AnimatedVisibility(leftovers.isNotEmpty(), enter = motion.expand, exit = motion.collapse) {
+        Column(
+            Modifier.padding(top = 12.dp).fillMaxWidth().animateContentSize(motion.move())
+                .clip(RoundedCornerShape(Dimens.Radius)).background(Palette.AccentSoft).padding(16.dp),
+        ) {
+            Text("Not your usual settings", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+            Spacer(Modifier.height(8.dp))
+            shown.forEach { l ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
+                    Text(l.now.name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(12.dp))
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(l.now.display, style = MaterialTheme.typography.bodyMedium)
+                        Text("Usually ${l.now.format(l.usual)}", style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AccentButton("Put back", actions.restoreSettings, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp))
+                QuietButton("Keep these", actions.keepSettings)
+            }
+        }
     }
 }
 

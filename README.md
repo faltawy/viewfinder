@@ -18,10 +18,11 @@ I wrote it for my own camera and phone (a D5600 and a Galaxy A35), and it isn't 
 | | |
 |---|---|
 | **Connect** | Joins the camera's Wi-Fi from the app and reconnects to the last camera on launch. A Quick Settings tile opens the remote. |
-| **Gallery** | Lists the photos on the card. Saves JPEG and NEF (RAW) at full size, and keeps saving when you leave the app or the screen goes off. |
+| **Gallery** | Lists the photos on the card. Saves JPEG and NEF (RAW) at full size, and keeps saving when you leave the app or the screen goes off. Saves cut short can be continued later. |
 | **Location** | Off by default. Adds the phone's location to JPEGs you shoot while connected, as they're saved. |
 | **Share** | Original files, JPEG/HEIF/WebP copies with size, crop and an optional photo card, a ZIP, or a contact-sheet PDF. Location can be removed first. |
 | **Remote** | Live view, shooting with or without autofocus, touch and manual focus, bulb, movies, exposure settings. |
+| **Usual settings** | Points out when ISO, exposure compensation, white balance and the like aren't how you usually have them, and puts them back in one tap. |
 | **Inspector** | Every property the camera reports, with readable names and values. |
 | **Learn** | Beginner lessons that work without the camera. See below. |
 

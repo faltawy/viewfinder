@@ -16,6 +16,8 @@ A personal Android replacement for Nikon SnapBridge. It talks to the camera over
 | `app/.../` | `CameraViewModel` holds all UI state and actions. `CameraNetwork` binds to the camera Wi-Fi, `WifiScanner` lists nearby networks, `MediaSaver` saves through MediaStore, and `Settings` holds SharedPreferences, including the saved-photo URIs. |
 | `app/.../Background.kt` | Keeps saving, auto-save and location tags going off screen. `UiState.work` says what there is to do; `CameraService` (a foreground service) only keeps the process alive and shows the notification, while `CameraViewModel` does the work. Swiping the app away ends both. |
 | `app/.../Place.kt` | Location tags: `PlaceTracker` follows the phone, `NotedPlaces` remembers where unsaved shots were taken, `placeFor` decides which photos may be tagged, `tagJpeg` writes the EXIF. |
+| `app/.../Pending.kt` | Saves cut short: `PendingSaves` remembers what was asked for (`PhotoItem.wanted`), and the gallery offers to continue. |
+| `app/.../Usual.kt` | How each camera is usually set up (`UsualSettings`) and what differs now (`leftovers`). |
 | `app/.../Share.kt`, `Sharer.kt` | Sharing. `Share.kt` holds the formats, options and the pure rules (which files go out, crop and caption maths, JPEG metadata stripping), unit-tested in `app/src/test`. `Sharer` does the Android side: re-encoding (JPEG, HEIF, WebP), photo cards, ZIP, contact-sheet PDF, location removal, FileProvider URIs and intents. |
 | `app/.../ui/` | The screens: Connect, Gallery, Viewer, Remote (live view and shooting), Settings (every camera property) and Log. `Theme.kt` and `Components.kt` hold the design system. |
 | `tools/gen_nikon_catalog.py` | Regenerates `NikonCatalog.kt` from libgphoto2's `ptp.h` and `config.c` (LGPL-2.1). |
@@ -78,6 +80,7 @@ adb logcat -s Viewfinder:D AndroidRuntime:E
   - Nothing may jump: anything that loads in reserves its space first (placeholders, fixed-size slots), and containers resize on a spring.
   - Touch targets are at least 48dp, contrast at least 4.5:1, and reduced motion is respected. Every icon-only button has a content description.
 - **Location tags:** off by default, JPEG only (RAW files are never modified). Only tag a photo with a place noted as it was shot, or shot in the last 15 minutes; an older one must never get the place it happens to be saved at. A failed tag never fails the save. Noted places are left out of Android's backup.
+- **Usual settings:** only `StandardProps.easyToForget` is watched, never aperture, shutter speed or mode. The usual values change only when the user taps "Keep these"; the app never puts anything back by itself.
 - **Sharing:** photos reach the phone through the save queue (so shared photos are saved too); copies made for a share live in `cache/share/` and are cleaned after a day. With "Remove location" on, location must never leave the phone: JPEGs are cleaned, and RAW, HEIF or video files that carry a location are left out with a note. The fake camera's JPEGs carry real-looking EXIF, every third one with GPS, to test this.
 - **Tests:**
   - Each test must fail for the real reason before the fix.

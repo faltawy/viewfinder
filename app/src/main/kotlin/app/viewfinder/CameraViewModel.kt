@@ -34,6 +34,7 @@ import app.viewfinder.ptp.camera.CameraProperty
 import app.viewfinder.ptp.camera.Capability
 import app.viewfinder.ptp.camera.Diagnostics
 import app.viewfinder.ptp.camera.LiveView
+import app.viewfinder.ptp.camera.StandardProps
 import app.viewfinder.ptp.ptpip.PtpIpTransport
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -80,6 +81,8 @@ data class PhotoItem(
     /** The card and folder it's in. Names are only unique within one. */
     val storage: Long = 0,
     val folder: Long = 0,
+    /** Asked to be saved and not saved yet. Outlives a lost connection, so the save can be picked up again. */
+    val wanted: Boolean = false,
 ) {
     /** True for the RAW written with this JPEG. Names repeat across folders, so the name alone never decides. */
     fun isTwinOf(other: PhotoItem): Boolean =
@@ -151,6 +154,9 @@ data class UiState(
     val freeBytes: Long? = null,
     val properties: Map<Int, CameraProperty> = emptyMap(),
     val loadingProperties: Boolean = false,
+    /** The settings that are easy to forget, as the camera has them now, and as they usually are. */
+    val watched: Map<Int, CameraProperty> = emptyMap(),
+    val usual: Map<Int, PropValue> = emptyMap(),
     val live: LiveState = LiveState(),
     /** The phone's Wi-Fi switch. */
     val wifiOn: Boolean = true,
@@ -193,6 +199,19 @@ data class UiState(
     fun tileFor(handle: Long): PhotoItem? =
         paired.firstOrNull { it.handle == handle || it.raw?.handle == handle } ?: photos.firstOrNull { it.handle == handle }
 
+    /** Files whose save was cut short and isn't running again. Known once the whole card is read. */
+    val unfinished: Set<Long>
+        get() = if (listing != null) emptySet() else photos.filter { it.wanted && !it.saved && it.handle !in queued && it.handle !in saving }.map { it.handle }.toSet()
+    val unfinishedCount: Int get() = unfinished.let { left -> if (left.isEmpty()) 0 else paired.count { p -> p.handles.any { it in left } } }
+
+    val leftovers: List<Leftover> get() = leftovers(watched.values, usual)
+
+    /** With [p] freshly read from the camera. The full list only holds what it has loaded. */
+    fun with(p: CameraProperty): UiState = copy(
+        properties = if (properties.isEmpty()) properties else properties + (p.code to p),
+        watched = if (p.code in watched) watched + (p.code to p) else watched,
+    )
+
     val unsavedCount: Int get() = visiblePhotos.count { !it.allSaved }
     /** Connecting can't work until the phone's Wi-Fi is switched on. */
     val wifiNeeded: Boolean get() = !wifiOn && needsWifi(wifiName, cameraAddress)
@@ -206,6 +225,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private val scanner = WifiScanner(app)
     private val tracker = PlaceTracker(app)
     private val places = NotedPlaces(app)
+    private val pending = PendingSaves(app)
+    private val usual = UsualSettings(app)
 
     private val _state = MutableStateFlow(
         UiState(
@@ -236,8 +257,6 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     /** A reconnect held back because Wi-Fi was off; it goes ahead once Wi-Fi is on. */
     private var reconnectWhenOn = false
     private val saveQueue = Channel<Long>(Channel.UNLIMITED)
-    /** Files the user asked to save (Save buttons, auto-save), as opposed to fetched only for a share. */
-    private val wantedSaves = mutableSetOf<Long>()
     private val sharer = Sharer(app)
     private var shareJob: Job? = null
     private val _shareIntents = Channel<Intent>(Channel.BUFFERED)
@@ -377,6 +396,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                         info = cam.info,
                         capabilities = cam.capabilities,
                         photos = emptyList(),
+                        properties = emptyMap(),
+                        watched = emptyMap(),
                         lastCamera = cam.info.model,
                         // Placeholders until the card is read, never a flash of "the card is empty".
                         listing = 0 to 0,
@@ -384,6 +405,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 watch(cam)
                 refreshStatus()
+                readWatched(cam)
                 loadLibrary(cam)
             } catch (e: CancellationException) {
                 throw e
@@ -415,7 +437,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 connection = Connection.Idle, info = null, capabilities = emptySet(), photos = emptyList(),
-                selection = emptySet(), saving = emptyMap(), queued = emptySet(), properties = emptyMap(), live = LiveState(),
+                selection = emptySet(), saving = emptyMap(), queued = emptySet(), properties = emptyMap(), watched = emptyMap(), live = LiveState(),
             )
         }
     }
@@ -453,7 +475,10 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             cam.events.collect { event ->
                 when (event) {
                     is CameraEvent.ObjectAdded -> onObjectAdded(cam, event.handle)
-                    is CameraEvent.ObjectRemoved -> _state.update { s -> s.copy(photos = s.photos.filterNot { it.handle == event.handle }) }
+                    is CameraEvent.ObjectRemoved -> {
+                        dropWanted(setOf(event.handle))
+                        _state.update { s -> s.copy(photos = s.photos.filterNot { it.handle == event.handle }) }
+                    }
                     CameraEvent.StorageChanged, CameraEvent.CaptureComplete -> refreshStatus()
                     is CameraEvent.PropertyChanged -> onPropertyChanged(event.code)
                 }
@@ -481,7 +506,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val found = withContext(Dispatchers.IO) { MediaSaver.savedIds(getApplication()) }
         onPhone = found?.plus(savedSinceCheck)
         val cam = camera ?: return
-        _state.update { s -> s.copy(photos = s.photos.map { it.copy(saved = isOnPhone(savedKey(cam, it.name, it.size, it.captured))) }) }
+        _state.update { s -> s.copy(photos = s.photos.map { it.copy(saved = isOnPhone(keyOf(cam, it))) }) }
     }
 
     private suspend fun loadLibrary(cam: Camera) {
@@ -522,7 +547,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun onObjectAdded(cam: Camera, handle: Long) {
         if (_state.value.photos.any { it.handle == handle }) return
         val item = runCatching { cam.objectInfo(handle) }.getOrNull()?.let { toItem(cam, it) } ?: return
-        if (_state.value.tagLocation) tracker.current?.let { places.note(savedKey(cam, item.name, item.size, item.captured), it) }
+        if (_state.value.tagLocation) tracker.current?.let { places.note(keyOf(cam, item), it) }
         _state.update { it.copy(photos = listOf(item) + it.photos, live = it.live.copy(shots = it.live.shots + 1)) }
         refreshStatus()
         if (_state.value.autoSave) enqueue(listOf(item.handle))
@@ -533,6 +558,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val kind = kindOf(info.filename)
         if (kind == MediaKind.Other) return null
         val captured = info.captureDate ?: info.modificationDate
+        val key = savedKey(cam, info.filename, info.compressedSize, captured)
         return PhotoItem(
             handle = info.handle,
             name = info.filename,
@@ -541,9 +567,10 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             captured = captured,
             width = info.imageWidth,
             height = info.imageHeight,
-            saved = isOnPhone(savedKey(cam, info.filename, info.compressedSize, captured)),
+            saved = isOnPhone(key),
             storage = info.storageId,
             folder = info.parent,
+            wanted = key in pending,
         )
     }
 
@@ -583,7 +610,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun fullImage(item: PhotoItem, maxSide: Int): ImageBitmap? {
         if (!item.saved || item.kind != MediaKind.Jpeg) return null
         val cam = camera ?: return null
-        val uri = settings.savedUri(savedKey(cam, item.name, item.size, item.captured)) ?: return null
+        val uri = settings.savedUri(keyOf(cam, item)) ?: return null
         val cacheKey = "$uri@$maxSide"
         fullImages.get(cacheKey)?.let { return it }
         return withContext(Dispatchers.IO) {
@@ -666,7 +693,10 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             var failed = 0
             handles.forEach { h ->
                 runCatching { cam.delete(h) }
-                    .onSuccess { _state.update { s -> s.copy(photos = s.photos.filterNot { it.handle == h }) } }
+                    .onSuccess {
+                        dropWanted(setOf(h))
+                        _state.update { s -> s.copy(photos = s.photos.filterNot { it.handle == h }) }
+                    }
                     .onFailure { failed++ }
             }
             val done = handles.size - failed
@@ -689,8 +719,26 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Picks up the saves a lost connection or a closed app cut short. */
+    fun resumeSaves() = enqueue(_state.value.unfinished.toList())
+
+    fun dismissUnfinished() = dropWanted(_state.value.unfinished)
+
+    /** These files no longer need saving: dismissed, stopped, or gone from the card. */
+    private fun dropWanted(handles: Set<Long>) {
+        val cam = camera
+        if (cam != null) pending.forget(_state.value.photos.filter { it.wanted && it.handle in handles }.map { keyOf(cam, it) })
+        _state.update { s -> s.copy(photos = s.photos.map { if (it.wanted && it.handle in handles) it.copy(wanted = false) else it }) }
+    }
+
+    /** [wanted] for files the user asked to save (Save buttons, auto-save), as opposed to fetched only for a share. */
     private fun enqueue(handles: List<Long>, wanted: Boolean = true) {
-        if (wanted) wantedSaves += handles
+        val cam = camera
+        if (wanted && cam != null) {
+            val asked = handles.toSet()
+            pending.add(_state.value.photos.filter { it.handle in asked }.map { keyOf(cam, it) })
+            _state.update { s -> s.copy(photos = s.photos.map { if (it.handle in asked) it.copy(wanted = true) else it }) }
+        }
         val s = _state.value
         val fresh = handles.distinct().filter { it !in s.queued && it !in s.saving }
         if (fresh.isEmpty()) return
@@ -720,14 +768,14 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
-            settings.markSaved(savedKey(cam, item.name, item.size, item.captured), uri)
+            settings.markSaved(keyOf(cam, item), uri)
             MediaSaver.idOf(uri)?.let { savedSinceCheck += it; onPhone = onPhone?.plus(it) }
-            wantedSaves -= handle
+            pending.forget(listOf(keyOf(cam, item)))
             _state.update { s ->
                 val last = s.saving.size == 1 && s.queued.isEmpty()
                 s.copy(
                     saving = s.saving - handle,
-                    photos = s.photos.map { if (it.handle == handle) it.copy(saved = true) else it },
+                    photos = s.photos.map { if (it.handle == handle) it.copy(saved = true, wanted = false) else it },
                     message = if (last) "Saved to ${MediaSaver.folderFor(MediaSaver.mimeFor(item.name))}" else s.message,
                 )
             }
@@ -752,14 +800,14 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Drops the files still waiting; the one being transferred finishes. */
     private fun cancelSaves() {
-        wantedSaves -= _state.value.queued
+        dropWanted(_state.value.queued)
         _state.update { it.copy(queued = emptySet()) }
     }
 
     /** Tags a JPEG with where it was taken. The photo matters more than its tag, so trouble here never fails the save. */
     private suspend fun addLocation(uri: Uri, cam: Camera, item: PhotoItem) {
         if (!_state.value.tagLocation || MediaSaver.mimeFor(item.name) != "image/jpeg") return
-        val key = savedKey(cam, item.name, item.size, item.captured)
+        val key = keyOf(cam, item)
         val place = placeFor(item.captured, LocalDateTime.now(), places[key], tracker.current) ?: return
         withContext(Dispatchers.IO) { runCatching { tagJpeg(getApplication(), uri, place) } }
             .onSuccess { places.forget(key) }
@@ -848,7 +896,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(message = notes ?: it.message) }
             } catch (e: CancellationException) {
                 // Files only this share asked for, still waiting, are dropped; a download under way finishes.
-                val drop = fetching - wantedSaves
+                val drop = fetching - _state.value.photos.filter { it.wanted }.map { it.handle }.toSet()
                 _state.update { it.copy(queued = it.queued - drop) }
                 throw e
             } catch (e: Exception) {
@@ -882,7 +930,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The phone's copy of [item], if it's saved and the file is still there. */
     private fun localUri(cam: Camera, item: PhotoItem): Uri? =
-        settings.savedUri(savedKey(cam, item.name, item.size, item.captured))?.takeIf { uri ->
+        settings.savedUri(keyOf(cam, item))?.takeIf { uri ->
             runCatching { getApplication<Application>().contentResolver.openFileDescriptor(uri, "r")?.use { true } ?: false }.getOrDefault(false)
         }
 
@@ -908,29 +956,60 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _state.update { it.copy(loadingProperties = true) }
             val props = runCatching { cam.properties() }.getOrDefault(emptyList())
-            _state.update { it.copy(properties = props.associateBy { p -> p.code }, loadingProperties = false) }
+            _state.update { props.fold(it.copy(properties = props.associateBy { p -> p.code }, loadingProperties = false), UiState::with) }
         }
     }
 
     private suspend fun onPropertyChanged(code: Int) {
-        if (_state.value.properties.isEmpty()) return
         val cam = camera ?: return
-        runCatching { cam.property(code) }.getOrNull()?.let { p ->
-            _state.update { it.copy(properties = it.properties + (code to p)) }
+        // Another mode locks and unlocks settings.
+        if (code == StandardProps.ExposureProgramMode) readWatched(cam)
+        if (_state.value.properties.isEmpty() && code !in _state.value.watched) return
+        runCatching { cam.property(code) }.getOrNull()?.let { p -> _state.update { it.with(p) } }
+    }
+
+    /** Reads the easy-to-forget settings. Ones never seen on this camera are taken as how it usually is. */
+    private suspend fun readWatched(cam: Camera) {
+        if (Capability.Settings !in cam.capabilities) return
+        val props = StandardProps.easyToForget.mapNotNull { runCatching { cam.property(it) }.getOrNull() }
+        if (camera !== cam) return
+        val serial = cam.info.serialNumber
+        usual.learn(serial, props)
+        _state.update { it.copy(watched = props.associateBy { p -> p.code }, usual = usual.of(serial)) }
+    }
+
+    /** Puts the changed settings back to how they usually are. */
+    fun restoreSettings() {
+        val cam = camera ?: return
+        viewModelScope.launch {
+            val failed = _state.value.leftovers.filter { l ->
+                runCatching { cam.setProperty(l.now.code, l.usual) }
+                    .onFailure { ptpLog.log("✕ putting back ${l.now.name}: ${it.message}") }
+                    .also { onPropertyChanged(l.now.code) }
+                    .isFailure
+            }
+            notify(if (failed.isEmpty()) "Your usual settings are back" else "Couldn't put back ${failed.joinToString { it.now.name }}")
         }
+    }
+
+    /** The settings as they are now become the usual ones. */
+    fun keepSettings() {
+        val serial = camera?.info?.serialNumber ?: return
+        usual.keep(serial, _state.value.leftovers.map { it.now })
+        _state.update { it.copy(usual = usual.of(serial)) }
     }
 
     fun setProperty(code: Int, value: PropValue) {
         val cam = camera ?: return
         val before = _state.value.properties[code] ?: return
         // Show the new value at once; put the old one back if the camera refuses.
-        _state.update { it.copy(properties = it.properties + (code to before.copy(desc = before.desc.copy(current = value)))) }
+        _state.update { it.with(before.copy(desc = before.desc.copy(current = value))) }
         viewModelScope.launch {
             runCatching { cam.setProperty(code, value) }
-                .onSuccess { cam.property(code)?.let { p -> _state.update { it.copy(properties = it.properties + (code to p)) } } }
+                .onSuccess { cam.property(code)?.let { p -> _state.update { it.with(p) } } }
                 .onFailure { e ->
                     val why = (e as? PtpResponseException)?.let { r -> refusal(r.responseCode) } ?: e.message
-                    _state.update { it.copy(properties = it.properties + (code to before), message = "${before.name}: $why") }
+                    _state.update { it.with(before).copy(message = "${before.name}: $why") }
                 }
         }
     }
@@ -1067,6 +1146,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 cards.forEach { cam.formatCard(it.id) }
                 cards.size
             }.onSuccess { n ->
+                dropWanted(_state.value.photos.map { it.handle }.toSet())
                 _state.update { it.copy(photos = emptyList(), selection = emptySet(), message = if (n == 1) "Card formatted" else "$n cards formatted") }
                 refreshStatus()
             }.onFailure { e ->
@@ -1119,6 +1199,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         /** Handles change between sessions, so saved files are remembered by camera, name, size and time. */
+        fun keyOf(cam: Camera, item: PhotoItem) = savedKey(cam, item.name, item.size, item.captured)
+
         fun savedKey(cam: Camera, name: String, size: Long, captured: LocalDateTime?) =
             "${cam.info.serialNumber}/$name/$size/$captured"
 

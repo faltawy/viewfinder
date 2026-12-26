@@ -71,6 +71,14 @@ object StandardProps {
     const val Artist = 0x501E
     const val CopyrightInfo = 0x501F
 
+    /**
+     * Set for one shot, then forgotten and found on the next shoot. Not aperture, shutter speed or mode, which
+     * change with every picture.
+     */
+    val easyToForget = listOf(
+        ExposureIndex, ExposureBiasCompensation, WhiteBalance, FocusMode, ExposureMeteringMode, CompressionSetting, StillCaptureMode,
+    )
+
     fun fNumber(v: PropValue) = v.asLong?.let { "f/" + trim(it / 100.0) } ?: defaultFormat(v)
 
     /** Hundredths of a millimetre. */
