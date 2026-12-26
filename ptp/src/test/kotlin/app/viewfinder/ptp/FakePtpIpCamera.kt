@@ -69,6 +69,10 @@ class FakePtpIpCamera(
     /** Every operation code the fake has been asked to run, in order. */
     val operations: MutableList<Int> = Collections.synchronizedList(mutableListOf())
 
+    /** When set, live view stops for good this long after it starts, and focus points in the left half are refused. */
+    var flakyAfterMs: Long? = null
+    private var liveSince = 0L
+
     private lateinit var server: ServerSocket
     val port: Int get() = server.localPort
 
@@ -197,13 +201,14 @@ class FakePtpIpCamera(
             }
             NikonOp.StartLiveView -> {
                 liveViewOn = true
+                liveSince = System.currentTimeMillis()
                 respond(out, tid, Rc.OK)
             }
             NikonOp.EndLiveView -> {
                 liveViewOn = false
                 respond(out, tid, Rc.OK)
             }
-            NikonOp.GetLiveViewImg -> if (!liveViewOn) {
+            NikonOp.GetLiveViewImg -> if (!liveViewOn || flakyAfterMs?.let { System.currentTimeMillis() - liveSince > it } == true) {
                 respond(out, tid, 0xA00B) // Nikon.NotLiveView
             } else {
                 // A 384-byte header whose bytes 4..7 hold the focus area size (big-endian), then the JPEG.
@@ -213,7 +218,8 @@ class FakePtpIpCamera(
                 }
                 data(out, tid, header + liveFrame())
             }
-            NikonOp.AfDrive, NikonOp.ChangeAfArea, NikonOp.AfDriveCancel, NikonOp.MfDrive -> respond(out, tid, Rc.OK)
+            NikonOp.ChangeAfArea -> respond(out, tid, if (flakyAfterMs != null && p[0] < LV_AREA_W / 2) Rc.InvalidParameter else Rc.OK)
+            NikonOp.AfDrive, NikonOp.AfDriveCancel, NikonOp.MfDrive -> respond(out, tid, Rc.OK)
             NikonOp.StartMovieRecInCard -> { movieOn = true; respond(out, tid, Rc.OK) }
             NikonOp.EndMovieRec -> { movieOn = false; respond(out, tid, Rc.OK) }
             NikonOp.TerminateCapture -> {

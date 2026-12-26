@@ -44,6 +44,8 @@ fun main() {
         // ./gradlew :ptp:runFakeCamera -Pkbps=300 slows transfers down to test progress and cancelling.
         bytesPerSecond = System.getProperty("fake.kbps")?.toLongOrNull()?.times(1000),
     ).start(port = 15740)
+    // -PflakyAfter=15 stops live view after 15 seconds and refuses focus points in the left half.
+    cam.flakyAfterMs = System.getProperty("fake.flakyAfter")?.toLongOrNull()?.times(1000)
     // -PshootEvery=20 takes a picture every 20 seconds, as if someone were using the camera itself.
     System.getProperty("fake.shootEvery")?.toLongOrNull()?.let { seconds ->
         kotlin.concurrent.thread(isDaemon = true) {

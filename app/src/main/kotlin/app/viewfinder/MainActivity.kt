@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.viewfinder.ui.ConnectScreen
@@ -150,6 +151,12 @@ private fun App(launchAction: MutableStateFlow<String?>, vm: CameraViewModel = v
     val locate = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { vm.setTagLocation(true) }
     val setTagLocation = { on: Boolean ->
         if (on) locate.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) else vm.setTagLocation(false)
+    }
+
+    // Saved copies may have been deleted while another app was in front.
+    LifecycleStartEffect(vm) {
+        vm.checkSaved()
+        onStopOrDispose {}
     }
 
     fun go(to: Screen) {

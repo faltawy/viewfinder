@@ -104,14 +104,36 @@ class ShareTest {
         val dqt = segment(0xDB, 0x00, 0x01)
         val scan = bytes(0xFF, 0xDA, 0, 4, 0x01, 0x02, 0x11, 0xFF, 0x00, 0x22, 0xFF, 0xD9)
         val jpeg = soi + app0 + exif + icc + iptc + comment + dqt + scan
-        assertEquals((soi + app0 + icc + dqt + scan).toList(), stripJpegMetadata(jpeg).toList())
+        assertEquals((soi + app0 + icc + dqt + scan).toList(), stripJpegMetadata(jpeg)?.toList())
     }
 
     @Test
-    fun `stripping leaves anything that isn't a clean JPEG untouched`() {
+    fun `a file that can't be read as a JPEG is refused, not passed on with its metadata`() {
         val png = bytes(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A)
-        assertEquals(png.toList(), stripJpegMetadata(png).toList())
+        assertEquals(null, stripJpegMetadata(png)?.toList())
         val truncated = bytes(0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x40, 0x01)   // length runs past the end
-        assertEquals(truncated.toList(), stripJpegMetadata(truncated).toList())
+        assertEquals(null, stripJpegMetadata(truncated)?.toList())
+    }
+
+    private fun text(marker: Int, s: String) = segment(marker, *s.map { it.code }.toIntArray())
+
+    @Test
+    fun `removing XMP keeps the EXIF and the image`() {
+        val soi = bytes(0xFF, 0xD8)
+        val exif = text(0xE1, "Exif\u0000\u0000details")
+        val xmp = text(0xE1, "http://ns.adobe.com/xap/1.0/\u0000<exif:GPSLatitude>46,34.65N")
+        val scan = bytes(0xFF, 0xDA, 0, 4, 0x01, 0x02, 0x11, 0xFF, 0xD9)
+        assertEquals((soi + exif + scan).toList(), stripJpegXmp(soi + exif + xmp + scan)?.toList())
+    }
+
+    @Test
+    fun `a place outside the EXIF is noticed, ordinary XMP is not one`() {
+        val soi = bytes(0xFF, 0xD8)
+        val scan = bytes(0xFF, 0xDA, 0, 4, 0x01, 0x02, 0x11, 0xFF, 0xD9)
+        fun xmp(body: String) = text(0xE1, "http://ns.adobe.com/xap/1.0/\u0000$body")
+        assertEquals(true, jpegMayNamePlace(soi + xmp("<exif:GPSLatitude>46,34.65N") + scan))
+        assertEquals(true, jpegMayNamePlace(soi + xmp("<photoshop:City>Bern") + scan))
+        assertEquals(false, jpegMayNamePlace(soi + xmp("<xmp:Rating>0") + scan))
+        assertEquals(true, jpegMayNamePlace(bytes(0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x40, 0x01)))   // unreadable
     }
 }

@@ -33,9 +33,11 @@ import app.viewfinder.ptp.camera.CameraInfo
 import app.viewfinder.ptp.camera.CameraProperty
 import app.viewfinder.ptp.camera.Capability
 import app.viewfinder.ptp.camera.Diagnostics
+import app.viewfinder.ptp.camera.LiveView
 import app.viewfinder.ptp.ptpip.PtpIpTransport
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -75,11 +77,22 @@ data class PhotoItem(
     val saved: Boolean,
     /** The RAW twin of a JPEG shot in RAW+JPEG mode; shown as one photo. */
     val raw: PhotoItem? = null,
+    /** The card and folder it's in. Names are only unique within one. */
+    val storage: Long = 0,
+    val folder: Long = 0,
 ) {
+    /** True for the RAW written with this JPEG. Names repeat across folders, so the name alone never decides. */
+    fun isTwinOf(other: PhotoItem): Boolean =
+        name.substringBeforeLast('.') == other.name.substringBeforeLast('.') && storage == other.storage && folder == other.folder &&
+            (captured == null || other.captured == null || Duration.between(captured, other.captured).abs() <= TWIN_GAP)
+
     /** Every file behind this tile: the JPEG and, when shot RAW+JPEG, its RAW. */
     val handles: List<Long> get() = listOfNotNull(handle, raw?.handle)
     val allSaved: Boolean get() = saved && (raw?.saved ?: true)
 }
+
+/** The camera may stamp the two files of one shot a little apart. */
+private val TWIN_GAP: Duration = Duration.ofMinutes(1)
 
 /** A share in preparation. [handles] are the files it's waiting on, for per-file progress. */
 data class Sharing(val done: Int, val total: Int, val handles: Set<Long>)
@@ -165,11 +178,11 @@ data class UiState(
 
     private val paired: List<PhotoItem>
         get() {
-            val rawByStem = photos.filter { it.kind == MediaKind.Raw }.associateBy { it.name.substringBeforeLast('.') }
+            val rawByStem = photos.filter { it.kind == MediaKind.Raw }.groupBy { it.name.substringBeforeLast('.') }
             val pairedRaws = mutableSetOf<Long>()
             val jpegs = photos.map { p ->
                 if (p.kind != MediaKind.Jpeg) return@map p
-                val twin = rawByStem[p.name.substringBeforeLast('.')] ?: return@map p
+                val twin = rawByStem[p.name.substringBeforeLast('.')]?.firstOrNull { it.handle !in pairedRaws && it.isTwinOf(p) } ?: return@map p
                 pairedRaws += twin.handle
                 p.copy(raw = twin)
             }
@@ -452,7 +465,27 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     // region Library
 
+    /** Ids of this app's files still on the phone; null until known, or when Android can't say. */
+    private var onPhone: Set<Long>? = null
+    private val savedSinceCheck = mutableSetOf<Long>()
+
+    private fun isOnPhone(key: String): Boolean = stillSaved(settings.savedUri(key)?.let(MediaSaver::idOf), settings.isMarkedSaved(key), onPhone)
+
+    /** Saved copies can be deleted in the phone's gallery at any time; those photos go back to unsaved. */
+    fun checkSaved() {
+        if (camera != null) viewModelScope.launch { readSaved() }
+    }
+
+    private suspend fun readSaved() {
+        savedSinceCheck.clear()
+        val found = withContext(Dispatchers.IO) { MediaSaver.savedIds(getApplication()) }
+        onPhone = found?.plus(savedSinceCheck)
+        val cam = camera ?: return
+        _state.update { s -> s.copy(photos = s.photos.map { it.copy(saved = isOnPhone(savedKey(cam, it.name, it.size, it.captured))) }) }
+    }
+
     private suspend fun loadLibrary(cam: Camera) {
+        readSaved()
         val handles = cam.objectHandles().reversed() // newest first
         _state.update { it.copy(listing = 0 to handles.size) }
         val batch = mutableListOf<PhotoItem>()
@@ -475,6 +508,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _state.update { it.copy(refreshing = true) }
             runCatching {
+                readSaved()
                 val known = _state.value.photos.associateBy { it.handle }
                 val handles = cam.objectHandles().reversed()
                 val items = handles.mapNotNull { h -> known[h] ?: runCatching { toItem(cam, cam.objectInfo(h)) }.getOrNull() }
@@ -507,7 +541,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             captured = captured,
             width = info.imageWidth,
             height = info.imageHeight,
-            saved = settings.isSaved(savedKey(cam, info.filename, info.compressedSize, captured)),
+            saved = isOnPhone(savedKey(cam, info.filename, info.compressedSize, captured)),
+            storage = info.storageId,
+            folder = info.parent,
         )
     }
 
@@ -685,6 +721,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             settings.markSaved(savedKey(cam, item.name, item.size, item.captured), uri)
+            MediaSaver.idOf(uri)?.let { savedSinceCheck += it; onPhone = onPhone?.plus(it) }
             wantedSaves -= handle
             _state.update { s ->
                 val last = s.saving.size == 1 && s.queued.isEmpty()
@@ -801,7 +838,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val notes = listOfNotNull(
                     plan.skippedRaw.takeIf { it > 0 }?.let { "${files(it)} RAW skipped: they can only be shared as originals" },
-                    located.takeIf { it > 0 }?.let { "${files(it)} skipped: their location can't be removed. Turn off Remove location to send them" },
+                    located.takeIf { it > 0 }?.let { "${files(it)} skipped: their private details can't be removed. Share them with Remove location and Remove camera details off" },
                 ).joinToString("\n").ifEmpty { null }
                 if (outgoing.isNotEmpty()) {
                     val send = sharer.sendIntent(outgoing)
@@ -939,7 +976,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 val why = (e as? PtpResponseException)?.let { r -> refusal(r.responseCode) } ?: e.message
                 ptpLog.log("✕ live view: $why")
-                _state.update { it.copy(live = it.live.copy(running = false, error = "Live view stopped: $why")) }
+                _state.update { it.copy(live = it.live.copy(running = false, frame = null, focusPoint = null, error = "Live view stopped: $why")) }
             }
         }
     }
@@ -954,20 +991,32 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun autofocus() {
         val lv = camera?.liveView ?: return
-        viewModelScope.launch {
-            _state.update { it.copy(live = it.live.copy(focusing = true, focused = null)) }
-            val ok = runCatching { lv.autofocus() }.getOrDefault(false)
-            _state.update { it.copy(live = it.live.copy(focusing = false, focused = ok)) }
-        }
+        viewModelScope.launch { autofocus(lv) }
     }
 
+    private suspend fun autofocus(lv: LiveView) {
+        _state.update { it.copy(live = it.live.copy(focusing = true, focused = null)) }
+        val tap = _state.value.live.focusTap
+        val ok = runCatching { lv.autofocus() }.getOrDefault(false)
+        // A newer tap has its own answer coming; this one must not colour it.
+        _state.update { if (it.live.focusTap != tap) it else it.copy(live = it.live.copy(focusing = false, focused = ok)) }
+    }
+
+    /** Focuses where the picture was tapped. The point is only shown while the camera really is focusing there. */
     fun focusAt(x: Float, y: Float) {
         val cam = camera ?: return
         val lv = cam.liveView ?: return
+        if (Capability.TouchFocus !in cam.capabilities) return autofocus()
         _state.update { it.copy(live = it.live.copy(focusPoint = x to y, focusTap = it.live.focusTap + 1, focused = null)) }
+        val tap = _state.value.live.focusTap
         viewModelScope.launch {
-            if (Capability.TouchFocus in cam.capabilities) runCatching { lv.focusAt(x, y) }
-            if (Capability.Autofocus in cam.capabilities) autofocus()
+            val moved = runCatching { lv.focusAt(x, y) }
+            if (_state.value.live.focusTap != tap) return@launch
+            moved.onFailure { e ->
+                ptpLog.log("✕ focus point: ${e.message}")
+                _state.update { it.copy(live = it.live.copy(focusPoint = null, focusing = false), message = "The camera can't focus there") }
+            }
+            if (moved.isSuccess && Capability.Autofocus in cam.capabilities) autofocus(lv)
         }
     }
 

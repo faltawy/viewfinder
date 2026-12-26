@@ -26,5 +26,6 @@ tasks.register<JavaExec>("runFakeCamera") {
     mainClass.set("app.viewfinder.ptp.FakeCameraMainKt")
     systemProperty("java.awt.headless", "true")
     findProperty("kbps")?.let { systemProperty("fake.kbps", it.toString()) }
+    findProperty("flakyAfter")?.let { systemProperty("fake.flakyAfter", it.toString()) }
     findProperty("shootEvery")?.let { systemProperty("fake.shootEvery", it.toString()) }
 }

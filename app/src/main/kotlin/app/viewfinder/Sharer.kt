@@ -72,13 +72,13 @@ class Sharer(private val context: Context) {
     /**
      * An original file, as untouched as privacy allows. JPEGs are cleaned in a copy (metadata rewritten,
      * pixels untouched). RAW, HEIF and video can be read but not rewritten: with location removal on, one that
-     * carries a location (or can't be checked) comes back null and is left out.
+     * carries a location (or can't be checked) comes back null and is left out, as does a JPEG that can't be cleaned.
      */
     suspend fun original(source: Uri, name: String, options: ShareOptions): Outgoing? = withContext(Dispatchers.IO) {
         val mime = MediaSaver.mimeFor(name)
         val located = options.removeLocation && hasLocation(source, mime)
         when {
-            mime == MIME_JPEG && (options.removeDetails || located) -> Outgoing(cleanJpeg(source, name, options), mime, name)
+            mime == MIME_JPEG && (options.removeDetails || located) -> cleanJpeg(source, name, options)?.let { Outgoing(it, mime, name) }
             located -> null
             else -> Outgoing(source, mime, name)
         }
@@ -321,27 +321,39 @@ class Sharer(private val context: Context) {
                 }
             }
         }.getOrDefault(true)
-        else -> readExif(uri)?.let { it.getAttribute(ExifInterface.TAG_GPS_LATITUDE) != null || it.getAttribute(ExifInterface.TAG_GPS_LONGITUDE) != null } ?: true
+        mime == MIME_JPEG && jpegMayNamePlace(resolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)) -> true
+        else -> readExif(uri)?.let { hasPlace(it) } ?: true
     }
 
-    /** A JPEG original's copy without location (and without any camera details if asked), pixels untouched. */
-    private fun cleanJpeg(source: Uri, name: String, options: ShareOptions): Uri {
+    private fun hasPlace(exif: ExifInterface): Boolean =
+        exif.getAttribute(ExifInterface.TAG_GPS_LATITUDE) != null || exif.getAttribute(ExifInterface.TAG_GPS_LONGITUDE) != null ||
+            exif.getAttributeBytes(ExifInterface.TAG_XMP)?.let { mayNamePlace(String(it, Charsets.ISO_8859_1)) } == true
+
+    /**
+     * A JPEG original's copy without location (and without any camera details if asked), pixels untouched. Null
+     * when that can't be done for certain: a photo is left out rather than sent with its location.
+     */
+    private fun cleanJpeg(source: Uri, name: String, options: ShareOptions): Uri? {
         val bytes = resolver.openInputStream(source)?.use { it.readBytes() } ?: throw IOException("Couldn't read $name")
+        val stripped = (if (options.removeDetails) stripJpegMetadata(bytes) else stripJpegXmp(bytes)) ?: return null
         val file = newFile(name)
-        if (options.removeDetails) {
-            val orientation = runCatching { ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
-                .getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-            file.writeBytes(stripJpegMetadata(bytes))
-            // Stripping took the orientation with it; put that one tag back so portrait shots stay upright.
-            if (orientation != ExifInterface.ORIENTATION_NORMAL) {
-                ExifInterface(file).apply { setAttribute(ExifInterface.TAG_ORIENTATION, orientation.toString()) }.saveAttributes()
+        val clean = runCatching {
+            file.writeBytes(stripped)
+            if (options.removeDetails) {
+                val orientation = runCatching { ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
+                    .getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+                // Stripping took the orientation with it; put that one tag back so portrait shots stay upright.
+                if (orientation != ExifInterface.ORIENTATION_NORMAL) {
+                    ExifInterface(file).apply { setAttribute(ExifInterface.TAG_ORIENTATION, orientation.toString()) }.saveAttributes()
+                }
+            } else {
+                ExifInterface(file).apply { GPS_TAGS.forEach { setAttribute(it, null) } }.saveAttributes()
             }
-        } else {
-            file.writeBytes(bytes)
-            ExifInterface(file).apply {
-                GPS_TAGS.forEach { setAttribute(it, null) }
-                setAttribute(ExifInterface.TAG_XMP, null)   // XMP can carry a location too
-            }.saveAttributes()
+            !hasPlace(ExifInterface(file))
+        }.getOrDefault(false)
+        if (!clean) {
+            file.delete()
+            return null
         }
         return uriFor(file)
     }

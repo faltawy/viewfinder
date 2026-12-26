@@ -33,6 +33,7 @@ The Gradle JDK is pinned in `gradle.properties` (Android Studio's JBR).
 ./gradlew :ptp:runFakeCamera        # fake D5600 on port 15740 (emulator reaches it at 10.0.2.2)
 ./gradlew :ptp:runFakeCamera -Pkbps=150   # the same, with transfers slowed to test progress and cancelling
 ./gradlew :ptp:runFakeCamera -PshootEvery=20   # the same, taking a picture every 20 s (auto-save, location tags)
+./gradlew :ptp:runFakeCamera -PflakyAfter=15   # the same, with live view failing after 15 s and focus refused on the left half
 ```
 
 Releases are automatic: release-please turns Conventional Commits on `dev` into a release PR (version in `version.txt`, notes in `CHANGELOG.md`), and merging it publishes the signed APK. See `docs/RELEASING.md`, which also covers the signing key. CI passes `-Dorg.gradle.java.home="$JAVA_HOME"` because the pinned JDK path is macOS-only.
@@ -65,6 +66,7 @@ adb logcat -s Viewfinder:D AndroidRuntime:E
   - Object handles of deleted files get reused (with File Number Sequencing off, file names too), so never key anything stored by handle alone. Saved files are keyed by serial, name, size and capture date.
   - Codes that `StandardProps` already formats (aperture, exposure, ISO, …) must keep the standard formatter, not the catalog's name or table.
 - **Wi-Fi scanning on Android 16 needs `ACCESS_FINE_LOCATION`.** `NEARBY_WIFI_DEVICES` alone returns nothing.
+- **Names repeat across folders,** so a RAW is only a JPEG's twin in the same folder and within a minute of it (`PhotoItem.isTwinOf`). Deleting a tile deletes both files.
 - **Viewer:** if a photo is already saved on the phone, it decodes the local full-resolution file (`CameraViewModel.fullImage`) and doesn't fetch the camera preview. If that file is gone, it quietly falls back to the camera preview.
 - **Design:**
   - Palette is "jade on obsidian", defined in `Theme.kt` (background `#121614`, accent `#4FC28E` with near-black text, a faint gold only in the connect screen's glow). Use the tokens, not raw hex, in screens.

@@ -94,8 +94,8 @@ class Settings(context: Context) {
     private inline fun <reified E : Enum<E>> enumOr(name: String?, default: E): E =
         name?.let { n -> enumValues<E>().firstOrNull { it.name == n } } ?: default
 
-    /** True for files saved before Uris were kept (key only) and after (key → Uri). */
-    fun isSaved(key: String): Boolean =
+    /** True once a file has been saved, whether or not the copy is still there: see [stillSaved]. */
+    fun isMarkedSaved(key: String): Boolean =
         prefs.contains(KEY_URI + key) || key in (prefs.getStringSet(KEY_SAVED, emptySet()) ?: emptySet())
 
     /** Where the saved copy lives; null for files saved before Uris were kept. */
@@ -112,3 +112,9 @@ class Settings(context: Context) {
         const val KEY_URI = "saved_uri:"
     }
 }
+
+/**
+ * Whether a saved copy is still on the phone. [id] is where it was saved, null for files saved before that was
+ * kept, which can't be checked and count as there. [present] is what the phone has now, null when unknown.
+ */
+fun stillSaved(id: Long?, marked: Boolean, present: Set<Long>?): Boolean = marked && (id == null || present == null || id in present)

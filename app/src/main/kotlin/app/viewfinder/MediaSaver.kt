@@ -32,6 +32,17 @@ object MediaSaver {
         else -> "Download/$FOLDER"
     }
 
+    fun idOf(uri: Uri): Long? = uri.lastPathSegment?.toLongOrNull()
+
+    /** The ids of this app's saved files the phone still has, trashed ones left out; null when Android can't say. */
+    fun savedIds(context: Context): Set<Long>? = runCatching {
+        context.contentResolver.query(
+            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+            arrayOf(MediaStore.MediaColumns._ID),
+            "${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?", arrayOf(context.packageName), null,
+        )?.use { c -> buildSet { while (c.moveToNext()) add(c.getLong(0)) } }
+    }.getOrNull()
+
     /** [finish] can still change the written file before other apps see it. */
     suspend fun save(context: Context, filename: String, finish: suspend (Uri) -> Unit = {}, write: suspend (OutputStream) -> Unit): Uri {
         val resolver = context.contentResolver

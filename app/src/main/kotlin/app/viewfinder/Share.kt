@@ -134,32 +134,55 @@ fun trimNumber(v: Double): String {
 /** "photo" or "photos", for counts in messages and buttons. */
 fun photos(n: Int): String = if (n == 1) "1 photo" else "$n photos"
 
-/**
- * A JPEG without its metadata segments (EXIF and XMP in APP1, Photoshop/IPTC in APP13, comments), every
- * other byte kept as is: colour profile (APP2), tables and the compressed image itself. Not a JPEG → unchanged.
- */
-fun stripJpegMetadata(jpeg: ByteArray): ByteArray {
-    if (jpeg.size < 4 || jpeg[0] != 0xFF.toByte() || jpeg[1] != 0xD8.toByte()) return jpeg
+private class JpegSegment(val marker: Int, val start: Int, val end: Int)
+
+/** The segments of a JPEG, the image data last, or null for anything that isn't a well-formed one. */
+private fun jpegSegments(jpeg: ByteArray): List<JpegSegment>? {
+    if (jpeg.size < 4 || jpeg[0] != 0xFF.toByte() || jpeg[1] != 0xD8.toByte()) return null
+    val out = mutableListOf<JpegSegment>()
+    var i = 2
+    while (i + 3 < jpeg.size) {
+        if (jpeg[i] != 0xFF.toByte()) return null
+        val marker = jpeg[i + 1].toInt() and 0xFF
+        if (marker == 0xFF) { i++; continue }   // fill byte
+        if (marker in 0xD0..0xD9 || marker == 0x01) return null   // these have no place before the image data
+        val length = ((jpeg[i + 2].toInt() and 0xFF) shl 8) or (jpeg[i + 3].toInt() and 0xFF)
+        if (length < 2 || i + 2 + length > jpeg.size) return null
+        if (marker == 0xDA) return out + JpegSegment(marker, i, jpeg.size)   // start of scan: the rest is the image
+        out += JpegSegment(marker, i, i + 2 + length)
+        i += 2 + length
+    }
+    return null
+}
+
+private fun ByteArray.text(s: JpegSegment) = String(this, s.start + 4, s.end - s.start - 4, Charsets.ISO_8859_1)
+
+private fun isExif(jpeg: ByteArray, s: JpegSegment) = s.marker == 0xE1 && jpeg.text(s).startsWith("Exif\u0000")
+
+private fun dropSegments(jpeg: ByteArray, drop: (JpegSegment) -> Boolean): ByteArray? {
+    val segments = jpegSegments(jpeg) ?: return null
     val out = java.io.ByteArrayOutputStream(jpeg.size)
     out.write(jpeg, 0, 2)
-    var i = 2
-    while (i + 1 < jpeg.size) {
-        if (jpeg[i] != 0xFF.toByte()) return jpeg   // lost sync: leave the file alone rather than damage it
-        val marker = jpeg[i + 1].toInt() and 0xFF
-        when {
-            marker == 0xFF -> { i++; continue }   // fill byte
-            marker == 0xD9 || marker in 0xD0..0xD7 || marker == 0x01 -> { out.write(jpeg, i, 2); i += 2; continue }
-        }
-        if (i + 3 >= jpeg.size) return jpeg
-        val length = ((jpeg[i + 2].toInt() and 0xFF) shl 8) or (jpeg[i + 3].toInt() and 0xFF)
-        val end = i + 2 + length
-        if (length < 2 || end > jpeg.size) return jpeg
-        if (marker == 0xDA) {   // start of scan: the image data runs to the end
-            out.write(jpeg, i, jpeg.size - i)
-            return out.toByteArray()
-        }
-        if (marker != 0xE1 && marker != 0xED && marker != 0xFE) out.write(jpeg, i, end - i)
-        i = end
-    }
+    segments.filterNot(drop).forEach { out.write(jpeg, it.start, it.end - it.start) }
     return out.toByteArray()
 }
+
+/**
+ * A JPEG without its metadata segments (EXIF and XMP in APP1, Photoshop/IPTC in APP13, comments), every
+ * other byte kept as is: colour profile (APP2), tables and the compressed image itself. Null when the file
+ * can't be read as a JPEG, since then nothing proves the metadata is gone.
+ */
+fun stripJpegMetadata(jpeg: ByteArray): ByteArray? = dropSegments(jpeg) { it.marker == 0xE1 || it.marker == 0xED || it.marker == 0xFE }
+
+/** A JPEG keeping its EXIF but not XMP and IPTC, which can both name a place. Null as for [stripJpegMetadata]. */
+fun stripJpegXmp(jpeg: ByteArray): ByteArray? = dropSegments(jpeg) { (it.marker == 0xE1 && !isExif(jpeg, it)) || it.marker == 0xED }
+
+/** True when a JPEG names a place outside its EXIF, or can't be read to tell. */
+fun jpegMayNamePlace(jpeg: ByteArray): Boolean = jpegSegments(jpeg)?.any { s ->
+    s.marker == 0xED || (s.marker == 0xE1 && !isExif(jpeg, s) && jpeg.text(s).let { mayNamePlace(it) || it.startsWith(XMP_EXTENSION) })
+} ?: true
+
+/** XMP keeps coordinates in exif:GPS… and places in Iptc4xmpExt:Location…, photoshop:City and the like. */
+fun mayNamePlace(xmp: String): Boolean = listOf("GPS", "Location", ":City", ":Country").any { it in xmp }
+
+private const val XMP_EXTENSION = "http://ns.adobe.com/xmp/extension/"
