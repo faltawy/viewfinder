@@ -2,6 +2,14 @@
 
 Written by release-please from the Conventional Commits on `dev` (see [docs/RELEASING.md](docs/RELEASING.md)). Edit the release PR, not this file, to change a release's notes.
 
+## [0.3.0](https://github.com/faltawy/viewfinder/compare/v0.2.1...v0.3.0) (2026-12-26)
+
+
+### Added
+
+* continue saves cut short by a lost connection or a closed app ([c851c27](https://github.com/faltawy/viewfinder/commit/c851c2788c357bf3a328ff8bfc86aba1fc0a6a27))
+* point out settings that aren't as usual and put them back in one tap ([c851c27](https://github.com/faltawy/viewfinder/commit/c851c2788c357bf3a328ff8bfc86aba1fc0a6a27))
+
 ## [0.2.1](https://github.com/faltawy/viewfinder/compare/v0.2.0...v0.2.1) (2026-12-26)
 
 
