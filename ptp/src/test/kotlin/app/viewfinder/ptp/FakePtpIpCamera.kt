@@ -88,6 +88,12 @@ class FakePtpIpCamera(
         pendingNikonEvents += Ev.ObjectAdded to obj.handle
     }
 
+    /** Someone changing a setting on the camera itself, like turning the mode dial. */
+    fun turn(code: Int, value: PropValue) {
+        props.getValue(code).current = value
+        pendingNikonEvents += Ev.DevicePropChanged to code.toLong()
+    }
+
     override fun close() {
         runCatching { server.close() }
     }

@@ -40,13 +40,21 @@ fun main() {
     lateinit var cam: FakePtpIpCamera
     cam = FakePtpIpCamera(
         photos,
-        makeShot = { h -> landscape(h, "DSC_%04d.JPG".format(h - 0x1000), h.toInt(), LocalDateTime.now()) },
+        makeShot = { h -> portrait(h, "DSC_%04d.JPG".format(h - 0x1000), LocalDateTime.now(), (cam.props[0x5007]?.current as PropValue.Num).value / 100.0) },
         liveFrame = { liveFrame(cam) },
         // ./gradlew :ptp:runFakeCamera -Pkbps=300 slows transfers down to test progress and cancelling.
         bytesPerSecond = System.getProperty("fake.kbps")?.toLongOrNull()?.times(1000),
     ).start(port = 15740)
     // -PflakyAfter=15 stops live view after 15 seconds and refuses focus points in the left half.
     cam.flakyAfterMs = System.getProperty("fake.flakyAfter")?.toLongOrNull()?.times(1000)
+    // -PmodeDial=20 starts in S, and turns the mode dial to A after 20 seconds.
+    System.getProperty("fake.modeDial")?.toLongOrNull()?.let { seconds ->
+        cam.props.getValue(0x500E).current = PropValue.Num(4)
+        kotlin.concurrent.thread(isDaemon = true) {
+            Thread.sleep(seconds * 1000)
+            cam.turn(0x500E, PropValue.Num(3))
+        }
+    }
     // -PshootEvery=20 takes a picture every 20 seconds, as if someone were using the camera itself.
     System.getProperty("fake.shootEvery")?.toLongOrNull()?.let { seconds ->
         kotlin.concurrent.thread(isDaemon = true) {
@@ -83,13 +91,32 @@ private fun liveFrame(cam: FakePtpIpCamera): ByteArray {
     return jpeg(img, 0.75f)
 }
 
-private fun landscape(handle: Long, name: String, seed: Int, taken: LocalDateTime): FakeObject {
-    val full = render(3000, 2000, seed)
+/** A shot of the live view's scene with a ball up close, the background as blurred as [fNumber] makes it. */
+private fun portrait(handle: Long, name: String, taken: LocalDateTime, fNumber: Double): FakeObject {
+    val scene = render(3000, 2000, 5)
+    val coarse = (90 / fNumber).toInt().coerceAtLeast(1)
+    val full = scale(scale(scene, 3000 / coarse, 2000 / coarse), 3000, 2000)
+    val g = full.createGraphics()
+    g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+    g.color = Color(214, 92, 60)
+    g.fillOval(1050, 900, 900, 900)
+    g.color = Color(255, 236, 220)
+    g.stroke = BasicStroke(14f)
+    for (i in 0..5) g.drawArc(1050 + i * 80, 900, 900 - i * 160, 900, 90, 180)
+    g.dispose()
+    return landscape(handle, name, handle.toInt(), taken, full, fNumber)
+}
+
+private fun landscape(
+    handle: Long, name: String, seed: Int, taken: LocalDateTime,
+    full: BufferedImage = render(3000, 2000, seed),
+    fNumber: Double = listOf(3.5, 4.0, 5.6, 8.0)[Math.floorMod(seed / 2, 4)],
+): FakeObject {
     // Settings vary like a real outing; every third frame has a location, as if a phone shared its GPS.
     val exif = FakeExif(
         model = "NIKON D5600",
         focalMm = listOf(18, 24, 35, 55)[Math.floorMod(seed, 4)],
-        fNumber = listOf(3.5, 4.0, 5.6, 8.0)[Math.floorMod(seed / 2, 4)],
+        fNumber = fNumber,
         exposureDenominator = listOf(60, 125, 250, 500, 1000)[Math.floorMod(seed, 5)],
         iso = listOf(100, 200, 400, 800)[Math.floorMod(seed / 3, 4)],
         taken = taken.format(exifDate),

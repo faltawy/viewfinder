@@ -27,5 +27,6 @@ tasks.register<JavaExec>("runFakeCamera") {
     systemProperty("java.awt.headless", "true")
     findProperty("kbps")?.let { systemProperty("fake.kbps", it.toString()) }
     findProperty("flakyAfter")?.let { systemProperty("fake.flakyAfter", it.toString()) }
+    findProperty("modeDial")?.let { systemProperty("fake.modeDial", it.toString()) }
     findProperty("shootEvery")?.let { systemProperty("fake.shootEvery", it.toString()) }
 }

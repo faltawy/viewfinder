@@ -22,6 +22,7 @@ I wrote it for my own camera and phone (a D5600 and a Galaxy A35), and it isn't 
 | **Location** | Off by default. Adds the phone's location to JPEGs you shoot while connected, as they're saved. |
 | **Share** | Original files, JPEG/HEIF/WebP copies with size, crop and an optional photo card, a ZIP, or a contact-sheet PDF. Location can be removed first. |
 | **Remote** | Live view, shooting with or without autofocus, touch and manual focus, bulb, movies, exposure settings. |
+| **Compare blur** | From the remote, take the same picture wide open and at f/11, then drag a line between them to see what aperture does. |
 | **Usual settings** | Points out when ISO, exposure compensation, white balance and the like aren't how you usually have them, and puts them back in one tap. |
 | **Inspector** | Every property the camera reports, with readable names and values. |
 | **Learn** | Beginner lessons that work without the camera. See below. |

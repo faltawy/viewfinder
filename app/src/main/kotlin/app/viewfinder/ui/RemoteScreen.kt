@@ -6,6 +6,7 @@ import androidx.compose.material3.ripple
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.material.icons.rounded.SdCard
 import androidx.compose.animation.AnimatedContent
@@ -47,6 +48,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -114,6 +116,9 @@ class RemoteActions(
     val setProperty: (Int, PropValue) -> Unit,
     val thumbnail: suspend (Long) -> ImageBitmap?,
     val openPhoto: (Long) -> Unit,
+    val startBlurTest: () -> Unit,
+    val endBlurTest: () -> Unit,
+    val preview: suspend (Long) -> ImageBitmap?,
     val share: ShareActions,
     val dismissMessage: () -> Unit,
 )
@@ -137,6 +142,9 @@ fun RemoteScreen(state: UiState, actions: RemoteActions) {
     val blink = remember { Animatable(1f) }
     val motion = Motion.current
     val haptics = LocalHapticFeedback.current
+    val testing = state.blurTest != null
+    LaunchedEffect(testing) { if (testing) picking = null }
+    BackHandler(testing, actions.endBlurTest)
 
     // A shot landing: a quick white flash and the frame blinking like a mirror slap, with a confirming tick.
     LaunchedEffect(live.shots) {
@@ -186,10 +194,16 @@ fun RemoteScreen(state: UiState, actions: RemoteActions) {
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Deck(deckProps, picking, haze, state.loadingProperties) { code -> picking = if (picking == code) null else code }
+            // The comparison sets the aperture itself, so its card takes the deck's place.
+            AnimatedContent(state.blurTest != null, Modifier.fillMaxWidth(), transitionSpec = { motion.swap() }, label = "deck-or-test") { testing ->
+                if (testing) rememberLast(state.blurTest)?.let { BlurTestCard(it, haze, actions.endBlurTest) }
+                else Deck(deckProps, picking, haze, state.loadingProperties) { code -> picking = if (picking == code) null else code }
+            }
             Spacer(Modifier.height(10.dp))
             Controls(state, haze, actions)
         }
+
+        BlurResult(state.blurTest?.takeIf { it.done }, actions)
 
         Toast(state.message, actions.dismissMessage, haze, Modifier.align(Alignment.Center))
     }
@@ -297,6 +311,14 @@ private fun TopBar(state: UiState, haze: HazeState, actions: RemoteActions, modi
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RoundIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back to photos", actions.back, haze = haze, style = ThinGlassStyle)
+        val canCompare = Capability.RemoteCapture in state.capabilities && StandardProps.FNumber in state.properties
+        AnimatedVisibility(canCompare && state.blurTest == null, enter = Motion.current.appear, exit = Motion.current.disappear) {
+            RoundIconButton(
+                Icons.Rounded.BlurOn, "Compare background blur", actions.startBlurTest,
+                Modifier.padding(start = 8.dp), haze = haze, style = ThinGlassStyle,
+                enabled = !state.live.recording && state.live.bulbSince == null,
+            )
+        }
         Spacer(Modifier.weight(1f))
         Row(
             Modifier.glass(haze, RoundedCornerShape(50), ThinGlassStyle).padding(horizontal = 14.dp, vertical = 12.dp),
@@ -502,6 +524,8 @@ private fun Controls(state: UiState, haze: HazeState, actions: RemoteActions) {
     val latest = state.photos.firstOrNull()
     val thumb by produceState<ImageBitmap?>(null, latest?.handle) { value = latest?.let { actions.thumbnail(it.handle) } }
     var video by rememberSaveable { mutableStateOf(false) }
+    val test = state.blurTest
+    LaunchedEffect(test != null) { if (test != null) video = false }
     var recordingSince by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(state.live.recording) {
         recordingSince = if (state.live.recording) recordingSince ?: android.os.SystemClock.elapsedRealtime() else null
@@ -513,7 +537,7 @@ private fun Controls(state: UiState, haze: HazeState, actions: RemoteActions) {
     val motion = Motion.current
 
     // Both open and close in place: the column is bottom-aligned, so the deck and picker above glide rather than jump.
-    AnimatedVisibility(Capability.Movie in state.capabilities && state.live.running, enter = motion.expand, exit = motion.collapse) {
+    AnimatedVisibility(Capability.Movie in state.capabilities && state.live.running && test == null, enter = motion.expand, exit = motion.collapse) {
         Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.Center) {
             SegmentedControl(
                 options = listOf("Photo", "Video"),
@@ -579,7 +603,7 @@ private fun Controls(state: UiState, haze: HazeState, actions: RemoteActions) {
             bulb -> actions.toggleBulb
             else -> actions.shoot
         }
-        Shutter(busy = recording == null && state.live.shooting, onClick = onShutter, recording = recording, label = label)
+        Shutter(busy = recording == null && (state.live.shooting || test?.shooting == true), enabled = test == null || test.ready, onClick = onShutter, recording = recording, label = label)
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
             if (Capability.Autofocus in state.capabilities && state.live.running) {
                 Box(contentAlignment = Alignment.Center) {
@@ -594,7 +618,7 @@ private fun Controls(state: UiState, haze: HazeState, actions: RemoteActions) {
 }
 
 @Composable
-private fun Shutter(busy: Boolean, onClick: () -> Unit, recording: Boolean?, label: String) {
+private fun Shutter(busy: Boolean, enabled: Boolean, onClick: () -> Unit, recording: Boolean?, label: String) {
     val haptics = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -606,13 +630,15 @@ private fun Shutter(busy: Boolean, onClick: () -> Unit, recording: Boolean?, lab
         if (down) motion.press() else motion.bounce(),
         label = "shutter",
     )
+    val shown by animateFloatAsState(if (enabled || busy) 1f else 0.4f, motion.enter(), label = "shutter-enabled")
     Box(
         Modifier
             .size(80.dp)
+            .alpha(shown)
             .border(4.dp, Color.White, CircleShape)
             .padding(8.dp)
             .clip(CircleShape)
-            .clickable(interaction, null, enabled = !busy, role = Role.Button, onClickLabel = label) {
+            .clickable(interaction, null, enabled = enabled && !busy, role = Role.Button, onClickLabel = label) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 onClick()
             }

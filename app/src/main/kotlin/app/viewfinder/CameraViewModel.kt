@@ -61,7 +61,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class MediaKind { Jpeg, Raw, Video, Other }
 
@@ -158,6 +161,8 @@ data class UiState(
     val watched: Map<Int, CameraProperty> = emptyMap(),
     val usual: Map<Int, PropValue> = emptyMap(),
     val live: LiveState = LiveState(),
+    /** The two-picture background blur comparison, while it's on. */
+    val blurTest: BlurTest? = null,
     /** The phone's Wi-Fi switch. */
     val wifiOn: Boolean = true,
     val nearby: List<NearbyWifi> = emptyList(),
@@ -549,6 +554,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val item = runCatching { cam.objectInfo(handle) }.getOrNull()?.let { toItem(cam, it) } ?: return
         if (_state.value.tagLocation) tracker.current?.let { places.note(keyOf(cam, item), it) }
         _state.update { it.copy(photos = listOf(item) + it.photos, live = it.live.copy(shots = it.live.shots + 1)) }
+        blurTestLanded(item)
         refreshStatus()
         if (_state.value.autoSave) enqueue(listOf(item.handle))
     }
@@ -963,7 +969,10 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun onPropertyChanged(code: Int) {
         val cam = camera ?: return
         // Another mode locks and unlocks settings.
-        if (code == StandardProps.ExposureProgramMode) readWatched(cam)
+        if (code == StandardProps.ExposureProgramMode) {
+            readWatched(cam)
+            aimBlurTest()
+        }
         if (_state.value.properties.isEmpty() && code !in _state.value.watched) return
         runCatching { cam.property(code) }.getOrNull()?.let { p -> _state.update { it.with(p) } }
     }
@@ -1064,6 +1073,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val cam = camera
         liveJob?.cancel()
         liveJob = null
+        endBlurTest()
         _state.update { it.copy(live = LiveState()) }
         cam?.liveView?.let { lv -> viewModelScope.launch { runCatching { lv.stop() } } }
     }
@@ -1159,16 +1169,96 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     fun shoot() {
         val cam = camera ?: return
         val lv = cam.liveView
+        val test = _state.value.blurTest
+        if (test != null && (!test.ready || test.shooting)) return
         viewModelScope.launch {
-            _state.update { it.copy(live = it.live.copy(shooting = true)) }
-            runCatching { if (lv != null && _state.value.live.running) lv.capture() else cam.capture() }
+            _state.update { it.copy(live = it.live.copy(shooting = true), blurTest = it.blurTest?.copy(shooting = true)) }
+            val shot = runCatching { if (lv != null && _state.value.live.running) lv.capture() else cam.capture() }
                 .onFailure { e ->
                     val why = (e as? PtpResponseException)?.let { r -> refusal(r.responseCode) } ?: e.message
                     _state.update { it.copy(message = "Couldn't take a picture: $why") }
                 }
             _state.update { it.copy(live = it.live.copy(shooting = false)) }
+            if (test == null) return@launch
+            // The next step starts when the picture arrives, so a second press can't land in the wrong one.
+            val arrived = shot.isSuccess && withTimeoutOrNull(SHOT_ARRIVES_MS) { _state.first { it.blurTest?.shooting != true } } != null
+            if (!arrived) _state.update {
+                it.copy(blurTest = it.blurTest?.copy(shooting = false), message = if (shot.isSuccess) "That picture didn't arrive. Take it again" else it.message)
+            }
         }
     }
+
+    // region Background blur comparison
+
+    /** One at a time, so the aperture is never put back halfway through being set. */
+    private val aiming = Mutex()
+    private var apertureBefore: PropValue? = null
+
+    fun startBlurTest() {
+        _state.update { it.copy(blurTest = BlurTest()) }
+        aimBlurTest()
+    }
+
+    fun endBlurTest() {
+        if (_state.value.blurTest == null) return
+        _state.update { it.copy(blurTest = null) }
+        restoreAperture()
+    }
+
+    private fun blurTestLanded(item: PhotoItem) {
+        val before = _state.value.blurTest ?: return
+        val now = before.landed(item)
+        if (now == before) return
+        _state.update { it.copy(blurTest = now) }
+        if (now.done) restoreAperture() else aimBlurTest()
+    }
+
+    /** Sets the aperture for the next picture, or says what's in the way. Runs again when the mode dial turns. */
+    private fun aimBlurTest() {
+        val cam = camera ?: return
+        viewModelScope.launch {
+            aiming.withLock {
+                val test = _state.value.blurTest?.takeIf { !it.done } ?: return@withLock
+                fun show(next: (BlurTest) -> BlurTest) = _state.update { it.copy(blurTest = it.blurTest?.let(next)) }
+                show { it.copy(ready = false, problem = null) }
+                val mode = runCatching { cam.property(StandardProps.ExposureProgramMode) }.getOrNull()?.desc?.current?.asLong
+                if (mode != null && mode != APERTURE_PRIORITY) {
+                    show { it.copy(problem = "Turn the camera's mode dial to A. You choose the aperture, and the camera keeps the brightness the same.") }
+                    return@withLock
+                }
+                val aperture = runCatching { cam.property(StandardProps.FNumber) }.getOrNull()?.takeIf { it.editable }
+                val pair = test.pair ?: aperture?.let { blurPair(it.desc.choices) }
+                if (aperture == null || pair == null) {
+                    show { it.copy(problem = "This lens doesn't let the app choose two apertures far enough apart.") }
+                    return@withLock
+                }
+                if (apertureBefore == null) apertureBefore = aperture.desc.current
+                runCatching { cam.setProperty(StandardProps.FNumber, if (test.first == null) pair.wide else pair.narrow) }
+                    .onSuccess { show { it.copy(pair = pair, ready = true) } }
+                    .onFailure { e ->
+                        ptpLog.log("✕ setting the aperture: ${e.message}")
+                        show { it.copy(problem = "The camera didn't accept the aperture. Close this and try again.") }
+                    }
+                onPropertyChanged(StandardProps.FNumber)
+            }
+        }
+    }
+
+    private fun restoreAperture() {
+        val cam = camera
+        viewModelScope.launch {
+            aiming.withLock {
+                val before = apertureBefore ?: return@withLock
+                apertureBefore = null
+                if (cam == null || camera !== cam) return@withLock
+                runCatching { cam.setProperty(StandardProps.FNumber, before) }
+                    .onFailure { notify("Couldn't set the aperture back to ${StandardProps.fNumber(before)}") }
+                onPropertyChanged(StandardProps.FNumber)
+            }
+        }
+    }
+
+    // endregion
 
     // endregion
 
@@ -1182,6 +1272,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         const val WIFI_OFF = "Your phone's Wi-Fi is off. Turn it on to reach the camera."
         const val DEFAULT_CAMERA_ADDRESS = "192.168.1.1"
         const val LOG_LINES = 800
+        /** ExposureProgramMode for A. */
+        const val APERTURE_PRIORITY = 3L
+        const val SHOT_ARRIVES_MS = 20_000L
         val timeFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
         val dayFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy")
         val captureFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm")

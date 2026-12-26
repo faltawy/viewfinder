@@ -18,6 +18,7 @@ A personal Android replacement for Nikon SnapBridge. It talks to the camera over
 | `app/.../Place.kt` | Location tags: `PlaceTracker` follows the phone, `NotedPlaces` remembers where unsaved shots were taken, `placeFor` decides which photos may be tagged, `tagJpeg` writes the EXIF. |
 | `app/.../Pending.kt` | Saves cut short: `PendingSaves` remembers what was asked for (`PhotoItem.wanted`), and the gallery offers to continue. |
 | `app/.../Usual.kt` | How each camera is usually set up (`UsualSettings`) and what differs now (`leftovers`). |
+| `app/.../BlurTest.kt` | The background blur comparison in Remote: the rules for its two pictures. `CameraViewModel` sets the aperture and puts it back; `ui/BlurTestUi.kt` draws it. |
 | `app/.../Share.kt`, `Sharer.kt` | Sharing. `Share.kt` holds the formats, options and the pure rules (which files go out, crop and caption maths, JPEG metadata stripping), unit-tested in `app/src/test`. `Sharer` does the Android side: re-encoding (JPEG, HEIF, WebP), photo cards, ZIP, contact-sheet PDF, location removal, FileProvider URIs and intents. |
 | `app/.../ui/` | The screens: Connect, Gallery, Viewer, Remote (live view and shooting), Settings (every camera property) and Log. `Theme.kt` and `Components.kt` hold the design system. |
 | `tools/gen_nikon_catalog.py` | Regenerates `NikonCatalog.kt` from libgphoto2's `ptp.h` and `config.c` (LGPL-2.1). |
@@ -36,6 +37,7 @@ The Gradle JDK is pinned in `gradle.properties` (Android Studio's JBR).
 ./gradlew :ptp:runFakeCamera -Pkbps=150   # the same, with transfers slowed to test progress and cancelling
 ./gradlew :ptp:runFakeCamera -PshootEvery=20   # the same, taking a picture every 20 s (auto-save, location tags)
 ./gradlew :ptp:runFakeCamera -PflakyAfter=15   # the same, with live view failing after 15 s and focus refused on the left half
+./gradlew :ptp:runFakeCamera -PmodeDial=20   # the same, starting in S and turning to A after 20 s
 ```
 
 Releases are automatic: release-please turns Conventional Commits on `dev` into a release PR (version in `version.txt`, notes in `CHANGELOG.md`), and merging it publishes the signed APK. See `docs/RELEASING.md`, which also covers the signing key. CI passes `-Dorg.gradle.java.home="$JAVA_HOME"` because the pinned JDK path is macOS-only.
@@ -80,10 +82,11 @@ adb logcat -s Viewfinder:D AndroidRuntime:E
   - Nothing may jump: anything that loads in reserves its space first (placeholders, fixed-size slots), and containers resize on a spring.
   - Touch targets are at least 48dp, contrast at least 4.5:1, and reduced motion is respected. Every icon-only button has a content description.
 - **Location tags:** off by default, JPEG only (RAW files are never modified). Only tag a photo with a place noted as it was shot, or shot in the last 15 minutes; an older one must never get the place it happens to be saved at. A failed tag never fails the save. Noted places are left out of Android's backup.
+- **Comparisons in Remote** (background blur) set only the one setting they teach, the person takes every picture, and the setting goes back afterwards. Learn stays separate and never touches the camera.
 - **Usual settings:** only `StandardProps.easyToForget` is watched, never aperture, shutter speed or mode. The usual values change only when the user taps "Keep these"; the app never puts anything back by itself.
 - **Sharing:** photos reach the phone through the save queue (so shared photos are saved too); copies made for a share live in `cache/share/` and are cleaned after a day. With "Remove location" on, location must never leave the phone: JPEGs are cleaned, and RAW, HEIF or video files that carry a location are left out with a note. The fake camera's JPEGs carry real-looking EXIF, every third one with GPS, to test this.
 - **Tests:**
   - Each test must fail for the real reason before the fix.
   - Never assert only emptiness or "doesn't throw": pair it with a positive check on the same seeded fake data.
   - Hardcode the expected values.
-- **Commit only when asked.** Messages follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `ci:`, `refactor:`, `test:`), because release-please builds the version and the CHANGELOG from them. Use `feat:`/`fix:` only for changes a user of the app would notice.
+- **Commit, push and release without asking** once the tests pass (Falta, 2026-12-26). Force-pushing and deleting data still need a yes. Messages follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `ci:`, `refactor:`, `test:`), because release-please builds the version and the CHANGELOG from them. Use `feat:`/`fix:` only for changes a user of the app would notice.
