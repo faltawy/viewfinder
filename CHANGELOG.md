@@ -2,6 +2,17 @@
 
 Written by release-please from the Conventional Commits on `dev` (see [docs/RELEASING.md](docs/RELEASING.md)). Edit the release PR, not this file, to change a release's notes.
 
+## [0.2.1](https://github.com/faltawy/viewfinder/compare/v0.2.0...v0.2.1) (2026-12-26)
+
+
+### Fixed
+
+* leave a photo out of a share when its location can't be removed for certain ([4e25761](https://github.com/faltawy/viewfinder/commit/4e25761fc4c441954f67b029b0e810ceff3a0305))
+* never delete a RAW that only shares its name with the JPEG ([4e25761](https://github.com/faltawy/viewfinder/commit/4e25761fc4c441954f67b029b0e810ceff3a0305))
+* only confirm focus where the camera really focused ([4e25761](https://github.com/faltawy/viewfinder/commit/4e25761fc4c441954f67b029b0e810ceff3a0305))
+* say when live view has stopped instead of leaving the last frame up ([4e25761](https://github.com/faltawy/viewfinder/commit/4e25761fc4c441954f67b029b0e810ceff3a0305))
+* show a photo as unsaved again once its copy is deleted from the phone ([4e25761](https://github.com/faltawy/viewfinder/commit/4e25761fc4c441954f67b029b0e810ceff3a0305))
+
 ## [0.2.0](https://github.com/faltawy/viewfinder/compare/v0.1.1...v0.2.0) (2026-12-25)
 
 
